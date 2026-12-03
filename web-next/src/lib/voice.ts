@@ -1,4 +1,4 @@
-/* TE ESCUCHO — Motor de voz, sonido y vibración
+/* TE ESCUCHO · Sam — Motor de voz, sonido y vibración
    Orden de preferencia:
    1. Android (Cordova): plugins nativos  cordova-plugin-tts  (window.TTS)
       y  cordova-plugin-speech-recognition  (window.plugins.speechRecognition).
@@ -144,6 +144,8 @@ export function speak(text: string, settings: VoiceSettings, opts?: SpeakOpts): 
     if (v) { u.voice = v; u.lang = v.lang; }
     let started = false;
     u.onstart = () => { started = true; opts?.onStart?.(); };
+    // Cada palabra pronunciada: el orbe de Sam late al ritmo de la voz (si el navegador lo informa)
+    u.onboundary = (e: SpeechSynthesisEvent) => { if (e.name === "word" || !e.name) uiPulse("te-voz-palabra"); };
     u.onend = () => end();
     u.onerror = (e: SpeechSynthesisErrorEvent) => {
       if (e.error === "not-allowed" && opts?.onBlocked) { finished = true; opts.onBlocked(); return; }
@@ -192,7 +194,8 @@ export type ListenErrorKind = "silence" | "denied" | "network" | "aborted" | "ot
 export function startListening(opts: {
   lang: string;
   continuous: boolean;
-  onResult: (text: string, isFinal: boolean) => void;
+  /** alts: otras interpretaciones posibles de lo que se oyó (para elegir la que tenga sentido). */
+  onResult: (text: string, isFinal: boolean, alts?: string[]) => void;
   onEnd: () => void;
   onError: (msg: string, kind?: ListenErrorKind) => void;
 }): RecognitionHandle | null {
@@ -208,8 +211,8 @@ export function startListening(opts: {
       try {
         sr.startListening(
           (matches) => {
-            const t = (Array.isArray(matches) ? matches[0] : String(matches ?? "")).trim();
-            if (t) opts.onResult(t, true); else opts.onError("No escuché nada.", "silence");
+            const all = (Array.isArray(matches) ? matches : [String(matches ?? "")]).map((m) => String(m).trim()).filter(Boolean);
+            if (all.length) opts.onResult(all[0], true, all); else opts.onError("No escuché nada.", "silence");
             fin();
           },
           (err) => {
@@ -219,7 +222,7 @@ export function startListening(opts: {
             else opts.onError("No escuché nada.", "silence"); // "No match", "Speech timeout", códigos 6/7
             fin();
           },
-          { language: opts.lang, matches: 3, showPopup: false, showPartial: false },
+          { language: opts.lang, matches: 5, prompt: "", showPopup: false, showPartial: false },
         );
       } catch { opts.onError("No pude iniciar el micrófono.", "other"); fin(); }
     };
@@ -245,18 +248,37 @@ export function startListening(opts: {
     rec.lang = opts.lang;
     rec.interimResults = true;
     rec.continuous = opts.continuous;
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 5;
+    let emitted = false;
+    let lastInterim = "";
+    let stallTimer: number | null = null;
+    const emitFinal = (text: string, alts?: string[]) => {
+      if (emitted || !text.trim()) return;
+      emitted = true;
+      if (stallTimer) window.clearTimeout(stallTimer);
+      opts.onResult(text.trim(), true, alts);
+    };
     rec.onresult = (e: SREvent) => {
       let interim = "", final = "";
+      let alts: string[] = [];
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
-        if (r.isFinal) final += r[0].transcript;
-        else interim += r[0].transcript;
+        if (r.isFinal) {
+          final += r[0].transcript;
+          alts = Array.from({ length: r.length }, (_, k) => r[k]?.transcript?.trim() ?? "").filter(Boolean);
+        } else interim += r[0].transcript;
       }
-      if (final.trim()) opts.onResult(final.trim(), true);
-      else if (interim.trim()) opts.onResult(interim.trim(), false);
+      if (final.trim()) { emitFinal(final, alts.length > 1 ? alts : undefined); try { rec.stop(); } catch { /* noop */ } return; }
+      if (interim.trim()) {
+        lastInterim = interim.trim();
+        opts.onResult(lastInterim, false);
+        // Chrome en Android a veces se queda colgado sin cerrar la frase: si no cambia en 1,6 s, la damos por buena
+        if (stallTimer) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => { emitFinal(lastInterim); try { rec.stop(); } catch { /* noop */ } }, 1600);
+      }
     };
     rec.onerror = (e: SRErrorEvent) => {
+      if (e.error === "no-speech" && lastInterim) return; // se oyó algo: lo rescatamos en onend
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         opts.onError("No tengo permiso para usar el micrófono. Actívalo en los ajustes del navegador para poder hablar conmigo.", "denied");
       } else if (e.error === "no-speech") {
@@ -269,9 +291,14 @@ export function startListening(opts: {
         opts.onError("No pude escucharte bien.", "other");
       }
     };
-    rec.onend = () => opts.onEnd();
+    rec.onend = () => {
+      if (stallTimer) window.clearTimeout(stallTimer);
+      // Terminó sin frase "final" pero sí se oyó algo: no lo perdemos
+      if (!emitted && lastInterim) emitFinal(lastInterim);
+      opts.onEnd();
+    };
     rec.start();
-    return { stop: () => { try { rec.abort?.(); } catch { /* noop */ } try { rec.stop(); } catch { /* noop */ } } };
+    return { stop: () => { emitted = true; if (stallTimer) window.clearTimeout(stallTimer); try { rec.abort?.(); } catch { /* noop */ } try { rec.stop(); } catch { /* noop */ } } };
   } catch {
     opts.onError("No pude iniciar el micrófono.", "other");
     opts.onEnd();
@@ -315,7 +342,13 @@ function tone(freq: number, t: number, dur: number, vol: number, type: Oscillato
 
 export type SoundKind = "open" | "confirm" | "listen" | "think" | "alert" | "success" | "back" | "tap";
 
+/** Aviso visual para la interfaz (sin afectar a la voz ni al sonido). */
+function uiPulse(name: string, detail?: unknown) {
+  try { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(name, { detail })); } catch { /* noop */ }
+}
+
 export function playSound(kind: SoundKind, settings: VoiceSettings) {
+  uiPulse("te-sonido", kind);
   if (!settings.soundOn || settings.soundVolume <= 0) return;
   const v = settings.soundVolume * 0.22;
   switch (kind) {

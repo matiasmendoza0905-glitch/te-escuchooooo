@@ -1,4 +1,4 @@
-/* TE ESCUCHO — Cerebro conversacional local (funciona sin internet).
+/* TE ESCUCHO · Sam — Cerebro conversacional local (funciona sin internet).
    Comprende intenciones, mantiene contexto, pregunta y confirma.
    Si hay backend con IA configurado, la conversación se enriquece vía /api/chat. */
 
@@ -14,7 +14,58 @@ export interface BrainReply {
 
 export interface RoomLite { name: string; roomType: string; landmarks?: string | null; furniture?: string | null; isEntry?: number }
 
+/** Nombre del asistente (y palabra para despertarlo). */
+export const ASSISTANT = "Sam";
+
 export const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[¿?¡!.,;:"]/g, " ").replace(/\s+/g, " ").trim();
+
+/* ---------- Oír mejor ---------- */
+/** Cómo suele transcribir el reconocedor «Sam» en español (con o sin «oye», «hola»…). */
+const WAKE_RE = /^(?:(?:oye|hola|hey|ey|eh|ok|okay|oiga|escucha|buenas)\s+)?(?:sam|sami|samm|san|zam|zan|sem|sang|sant|sanz|salm|shan|xam|sun|psam|tam|pam|sa m)\b[\s,]*/;
+/** ¿Empieza la frase llamando a Sam? Devuelve el resto de la orden («Sam, menú» → «menú»). */
+export function stripWake(raw: string): { woke: boolean; rest: string } {
+  const t = norm(raw);
+  const m = t.match(WAKE_RE);
+  if (!m) {
+    // «hola Sam», «oye Sam» dentro de una frase corta
+    if (/\b(sam|san|zam)\b/.test(t) && t.split(" ").length <= 3 && /\b(oye|hola|hey|ey|ok)\b/.test(t)) return { woke: true, rest: "" };
+    return { woke: false, rest: raw.trim() };
+  }
+  // quita la llamada también del texto original (conservando tildes)
+  const words = raw.trim().split(/\s+/);
+  const n = m[0].trim().split(/\s+/).filter(Boolean).length;
+  return { woke: true, rest: words.slice(n).join(" ").replace(/^[,.\s]+/, "").trim() };
+}
+
+/** Errores típicos del reconocedor con las palabras de la app. */
+export function fixHeard(raw: string): string {
+  return raw
+    .replace(/\bphotos?\b|\bfotos\b|\bfoto\s?grafía\b/gi, "foto")
+    .replace(/\bcamera\b|\bcama ra\b/gi, "cámara")
+    .replace(/\bmenu\b|\bmenú\b|\bmen u\b|\bmeñú\b/gi, "menú")
+    .replace(/\bstop\b/gi, "detente")
+    .replace(/\bsí\s+sí\b/gi, "sí")
+    .trim();
+}
+
+const KEY_RE = /\b(menu|opciones|repite|detente|foto|camara|leer|lee|parrafos?|siguiente|anterior|guardar|objetos?|colou?r(es)?|casa|calle|mensajes?|aprender|historial|ajustes|conversar|enviar|llamar|si|no|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d+|llevame|donde|estoy|busca|que tengo delante|que hay|que ves|en vivo|explorar|despacio|rapido|volumen|emergencia|ayuda|cocina|sala|bano|dormitorio|salir|duermete|espera)\b/g;
+/** Entre varias interpretaciones, la que contiene órdenes que Sam entiende. */
+export function pickBest(alts: string[]): string {
+  let best = alts[0], bestScore = -1;
+  alts.forEach((a, i) => {
+    const t = norm(fixHeard(a));
+    const score = (t.match(KEY_RE)?.length ?? 0) * 2 + (parseNumber(a) ? 3 : 0) - i * 0.5;
+    if (score > bestScore) { best = a; bestScore = score; }
+  });
+  return best;
+}
+
+/** ¿Lo oído es la propia voz de Sam que se coló por el micrófono? */
+export function isEcho(heard: string, lastSaid: string): boolean {
+  const h = norm(heard), l = norm(lastSaid);
+  if (!h || !l || h.split(" ").length < 4) return false;
+  return l.includes(h);
+}
 
 /* ---------- Menú principal hablado ---------- */
 export const MENU: { n: number; view: ViewKey; name: string; desc: string }[] = [
@@ -70,10 +121,10 @@ export function menuPrompt(opts: { first: boolean; returning?: boolean; name?: s
   const longList = MENU.map((m) => `${["", "Uno", "Dos", "Tres", "Cuatro", "Cinco", "Seis", "Siete", "Ocho", "Nueve", "Diez"][m.n]}: ${m.name}, para ${m.desc}.`).join(" ");
   if (opts.mode === "experto") return `${opts.returning ? "Menú principal." : `${part}${who}.`} ${shortList}`;
   if (opts.first) {
-    return `${part}${who}. Bienvenido a TE ESCUCHO. Soy tu asistente y te voy a guiar solo con la voz: no necesitas tocar la pantalla. Después de cada pregunta suena un tono; ese es el momento de hablar. Estas son tus opciones. ${longList} También puedes decirme con tus palabras lo que necesitas. En cualquier momento di: menú, para volver aquí; opciones, para saber qué puedes hacer; repite; o detente. ¿Qué quieres hacer?`;
+    return `${part}${who}, me alegra acompañarte. Bienvenido a TE ESCUCHO. Me llamo ${ASSISTANT} y voy a ser tu asistente. Todo se hace con la voz: no necesitas tocar la pantalla. Después de cada pregunta suena un tono; ese es el momento de hablar. Si me quedo en espera, solo di mi nombre, ${ASSISTANT}, y vuelvo. Estas son tus opciones. ${longList} También puedes decirme con tus palabras lo que necesitas, por ejemplo: qué tengo delante, o busca mi móvil. En cualquier momento di: menú, para volver aquí; opciones, para saber qué puedes hacer; repite; o detente. ¿Qué quieres hacer?`;
   }
   if (opts.returning) return `Menú principal. ${opts.mode === "guiado" ? longList : shortList} ¿Qué quieres hacer?`;
-  return `${part}${who}. Soy TE ESCUCHO. ${opts.mode === "guiado" ? `Tus opciones son: ${longList}` : shortList} ¿Qué quieres hacer?`;
+  return `${part}${who}. Soy ${ASSISTANT}, estoy aquí contigo. ${opts.mode === "guiado" ? `Tus opciones son: ${longList}` : shortList} ¿Qué quieres hacer?`;
 }
 
 export interface PromptCtx { mode: string; currentRoom: string; rooms: string[]; historyCount: number; name?: string }
@@ -85,14 +136,14 @@ export function viewPrompt(view: ViewKey, c: PromptCtx, opts?: { short?: boolean
   switch (view) {
     case "home": return menuPrompt({ first: false, returning: true, mode: c.mode, name: c.name });
     case "read": return short
-      ? `Leer textos. Di cámara, luego foto. También: leer, párrafos, siguiente, guardar o ejemplo. ${back}`
-      : `Estás en Leer textos. Di cámara para activarla. Coloca el documento sobre una mesa, aleja el teléfono unos treinta centímetros y di foto. Yo te leeré lo que diga. Si quieres probar sin cámara, di ejemplo. ${back}`;
+      ? `Leer textos. Apunta al papel y di foto. También: leer, párrafos, siguiente, guardar o ejemplo. ${back}`
+      : `Estás en Leer textos. Ya enciendo la cámara. Coloca el documento sobre una mesa, aleja el teléfono unos treinta centímetros y di foto. Yo te leeré lo que diga. Si quieres probar sin cámara, di ejemplo. ${back}`;
     case "objects": return short
-      ? `Reconocer objetos. Di cámara, luego foto. ${back}`
-      : `Estás en Reconocer objetos. Di cámara para activarla, apunta hacia lo que quieres conocer y di foto. Te diré lo que distingo, sin inventar. ${back}`;
+      ? `Objetos. Apunta y di qué hay. También: en vivo, o busca, y el objeto. ${back}`
+      : `Estás en Reconocer objetos. Ya enciendo la cámara. Apunta hacia delante y di: qué hay, o foto. Te diré qué objetos veo, dónde están y si están cerca. Di en vivo y te avisaré de lo que vaya apareciendo mientras mueves el teléfono despacio. Para encontrar algo, di busca, y el objeto, por ejemplo: busca mi móvil. ${back}`;
     case "colors": return short
-      ? `Colores. Di cámara, luego foto. ${back}`
-      : `Estás en Identificar colores. Di cámara, acerca la prenda u objeto con buena luz y di foto. Te diré el color principal y la combinación. ${back}`;
+      ? `Colores. Acerca la prenda y di foto. ${back}`
+      : `Estás en Identificar colores. Ya enciendo la cámara. Acerca la prenda u objeto con buena luz y di foto. Te diré el color principal y la combinación. ${back}`;
     case "home-space": return short
       ? `Mi casa. Estás en ${c.currentRoom}. Di: llévame a, estoy en, ayúdame a salir, qué habitaciones hay, registrar habitación o contacto de emergencia. ${back}`
       : `Estás en Mi casa. Según tu mapa, ahora estás en ${c.currentRoom}. Tu casa tiene: ${c.rooms.join(", ") || "ninguna habitación registrada todavía"}. Puedes decir, por ejemplo: llévame a la cocina; estoy en el dormitorio; ayúdame a salir; qué habitaciones hay; registrar habitación; comprobar obstáculos; o agregar contacto de emergencia. ${back}`;
@@ -185,11 +236,11 @@ export function entryRoom(rooms: RoomLite[]): RoomLite | undefined {
 export const LEARNING: { id: string; title: string; category: string; minutes: number; text: string }[] = [
   {
     id: "l1", title: "Primeros pasos con tu teléfono hablado", category: "Tecnología", minutes: 4,
-    text: "Para usar tu teléfono con voz, activa primero el lector de pantalla en los ajustes de accesibilidad de Android. Después, cada botón que toques te dirá qué hace. En TE ESCUCHO no necesitas ver ni tocar la pantalla: escucha mis opciones, espera el tono y responde con tu voz. Di menú para volver al inicio, opciones para saber qué puedes decir, repite si algo no se entendió, y detente para que me calle.",
+    text: "Para usar tu teléfono con voz, activa primero el lector de pantalla en los ajustes de accesibilidad de Android. Después, cada botón que toques te dirá qué hace. En TE ESCUCHO no necesitas ver ni tocar la pantalla: escucha mis opciones, espera el tono y responde con tu voz. Si me quedo en espera, di Sam y vuelvo. Di menú para volver al inicio, opciones para saber qué puedes decir, repite si algo no se entendió, y detente para que me calle.",
   },
   {
     id: "l2", title: "Cómo leer una carta con la cámara", category: "Lectura", minutes: 3,
-    text: "Coloca el documento sobre una superficie plana y estable. Aleja el teléfono unos treinta centímetros, apunta al centro del papel y mantén pulso firme. TE ESCUCHO detectará el texto y comenzará a leerlo en voz alta, párrafo a párrafo. Puedes pausar, repetir o pedir que lea más despacio en cualquier momento. Si la imagen no es clara, te lo diré honestamente y volveremos a intentarlo juntos.",
+    text: "Coloca el documento sobre una superficie plana y estable. Aleja el teléfono unos treinta centímetros, apunta al centro del papel y mantén pulso firme. Sam detectará el texto y comenzará a leerlo en voz alta, párrafo a párrafo. Puedes pausar, repetir o pedir que lea más despacio en cualquier momento. Si la imagen no es clara, te lo diré honestamente y volveremos a intentarlo juntos.",
   },
   {
     id: "l3", title: "Organizar tu hogar con referencias", category: "Autonomía", minutes: 5,
@@ -197,7 +248,7 @@ export const LEARNING: { id: string; title: string; category: string; minutes: n
   },
   {
     id: "l4", title: "Seguridad al salir de casa", category: "Orientación", minutes: 4,
-    text: "TE ESCUCHO puede acompañarte con indicaciones habladas y decirte tu ubicación y distancias aproximadas, pero nunca sustituye a tu bastón blanco, a un perro guía ni a tu formación en orientación y movilidad. En cruces y zonas de tráfico, detente, escucha el entorno y usa tus habilidades habituales. La tecnología acompaña; tu criterio siempre manda.",
+    text: "Sam puede acompañarte con indicaciones habladas y decirte tu ubicación y distancias aproximadas, pero nunca sustituye a tu bastón blanco, a un perro guía ni a tu formación en orientación y movilidad. En cruces y zonas de tráfico, detente, escucha el entorno y usa tus habilidades habituales. La tecnología acompaña; tu criterio siempre manda.",
   },
   {
     id: "l5", title: "Cuento: El faro de voces", category: "Audiolibro", minutes: 6,
@@ -205,7 +256,7 @@ export const LEARNING: { id: string; title: string; category: string; minutes: n
   },
   {
     id: "l6", title: "Consejos para cuidar tu privacidad", category: "Privacidad", minutes: 3,
-    text: "Tu voz y tus imágenes son tuyas. TE ESCUCHO solo escucha justo después de hablarte, cuando suena el tono, y si no le dices nada durante un rato se queda en reposo. Si quieres que deje de escuchar antes, di duérmete. Las fotos se analizan en tu teléfono y no se guardan. Puedes borrar tu historial cuando quieras diciendo, en Historial, borrar todo.",
+    text: "Tu voz y tus imágenes son tuyas. Sam escucha justo después de hablarte, cuando suena el tono. Si no le dices nada durante un rato se queda en espera, atenta solo a su nombre. Si quieres apagar el micrófono del todo, di apaga el micrófono. Las fotos se analizan en tu teléfono y no se guardan. Puedes borrar tu historial cuando quieras diciendo, en Historial, borrar todo.",
   },
 ];
 
@@ -225,8 +276,17 @@ export function brainReply(raw: string, ctx: { rooms: RoomLite[]; connections: {
 
   // Lectura
   if (has("leer", "carta", "documento", "texto impreso", "escanea", "ocr", "lectura")) return nav("read", "Vamos a leer. ");
-  // Objetos
-  if (has("que tengo delante", "que hay delante", "que objeto", "reconocer", "identifica", "describeme", "que ves", "objeto")) return nav("objects", "Vamos a mirar juntos. ");
+  // Buscar un objeto concreto: «busca mi móvil», «dónde está la botella»
+  const findM = t.match(/\b(?:busca|buscar|buscame|encuentra|encuentrame|donde esta|donde estan|ayudame a encontrar)\s+(?:mi |mis |el |la |los |las |un |una )?(.+)$/);
+  if (findM && OBJECT_WORDS.test(findM[1])) return { text: "Vamos a buscarlo. Enciendo la cámara.", action: { view: "objects", cmd: `busca ${findM[1]}` } };
+  if (findM && /\b(farmacia|hospital|supermercado|tienda|banco|cajero|parada|estacion|restaurante|cafeteria|panaderia|centro de salud|calle)\b/.test(findM[1])) {
+    return nav("navigate", `Para buscar ${findM[1]} cerca de ti vamos a Orientación en la calle. Cuando suene el tono, di otra vez: busca ${findM[1]}. `);
+  }
+  // Objetos: describe directamente lo que hay delante
+  if (has("que tengo delante", "que hay delante", "que hay aqui", "que ves", "describeme", "describe lo que", "mira esto", "que es esto")) {
+    return { text: "Vamos a ver. Un momento, enciendo la cámara.", action: { view: "objects", cmd: "foto" } };
+  }
+  if (has("que objeto", "reconocer", "identifica", "objeto")) return nav("objects", "Vamos a mirar juntos. ");
   // Colores
   if (has("color", "colores", "combinacion")) return nav("colors");
   // Hogar: salir / llegar / ir a
@@ -249,6 +309,7 @@ export function brainReply(raw: string, ctx: { rooms: RoomLite[]; connections: {
   if (has("ajuste", "configura", "configuracion", "voz")) return nav("settings");
   if (has("conversar", "charlar", "platicar", "hablar contigo")) return nav("chat");
   if (has("crear cuenta", "iniciar sesion", "registrarme")) return nav("auth");
+  if (has("como te llamas", "tu nombre", "quien eres tu")) return { text: `Me llamo ${ASSISTANT}. Cuando me quede en espera, di mi nombre y vuelvo contigo. ¿Qué quieres hacer?` };
   if (has("que hora")) {
     const now = new Date();
     return { text: `Son las ${now.getHours()} y ${now.getMinutes()} minutos. ¿En qué más puedo ayudarte?` };
@@ -257,7 +318,7 @@ export function brainReply(raw: string, ctx: { rooms: RoomLite[]; connections: {
     return { text: `Hoy es ${new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}. ¿Qué más necesitas?` };
   }
   if (has("quien eres", "que eres")) {
-    return { text: "Soy TE ESCUCHO, tu asistente personal por voz. Leo documentos, reconozco objetos y colores, recuerdo el mapa de tu casa y te oriento en la calle. No sustituyo a tu bastón ni a tu perro guía; te acompaño para que tengas más autonomía. ¿Qué quieres hacer?" };
+    return { text: `Soy ${ASSISTANT}, tu asistente personal por voz en TE ESCUCHO. Leo documentos, reconozco objetos y colores, recuerdo el mapa de tu casa y te oriento en la calle. No sustituyo a tu bastón ni a tu perro guía; te acompaño para que tengas más autonomía. ¿Qué quieres hacer?` };
   }
   if (/^(si|vale|de acuerdo|claro)\b/.test(t) && t.length < 30) {
     return { text: "Perfecto. Dime qué quieres hacer: di un número del uno al diez, o di opciones para escuchar el menú." };
@@ -271,9 +332,13 @@ export function brainReply(raw: string, ctx: { rooms: RoomLite[]; connections: {
   return { text: `Te escuché: ${raw}. No estoy segura de qué necesitas. Di un número del uno al diez, o di opciones para escuchar el menú otra vez.` };
 }
 
+/** Objetos que la visión del teléfono sabe buscar (debe coincidir con vision.ts). */
+const OBJECT_WORDS = /\b(movil|telefono|celular|taza|vaso|botella|copa|silla|asiento|sofa|sillon|mesa|cama|inodoro|vater|lavabo|fregadero|grifo|nevera|frigorifico|refrigerador|microondas|horno|tele|television|televisor|pantalla|portatil|ordenador|computadora|mando|control remoto|teclado|raton|libro|cuaderno|reloj|tijeras|cepillo|mochila|bolso|cartera|maleta|paraguas|persona|alguien|perro|gato|planta|maceta|plato|cuenco|cuchara|tenedor|cuchillo|platano|manzana|naranja|coche|bicicleta|semaforo|gafas|lentes|zapato|zapatilla|llave|llaves|puerta)\b/;
+
 export const SUGGESTIONS = [
   "Quiero leer una carta",
   "¿Qué tengo delante?",
+  "Busca mi móvil",
   "Llévame a la cocina",
   "Quiero salir de casa",
   "¿De qué color es esto?",

@@ -13,12 +13,12 @@
   La voz funciona sin tocar la pantalla gracias a los plugins nativos de abajo:
   cordova-plugin-tts (la app habla) y cordova-plugin-speech-recognition (la app escucha).
 -->
-<widget id="com.teescucho.app" version="1.1.0"
+<widget id="com.teescucho.app" version="1.2.0"
         xmlns="http://www.apache.org/ns/widgets"
         xmlns:cdv="http://cordova.apache.org/ns/1.0"
         xmlns:android="http://schemas.android.com/apk/res/android">
   <name>TE ESCUCHO</name>
-  <description>Tu mundo, sin límites. Asistente por voz para personas ciegas y con discapacidad visual que se usa solo hablando: lectura de textos, objetos y colores, mapa del hogar y orientación en la calle.</description>
+  <description>Tu mundo, sin límites. Sam, asistente por voz para personas ciegas y con discapacidad visual que se usa solo hablando: lectura de textos, objetos y colores, mapa del hogar y orientación en la calle.</description>
   <author email="hola@teescucho.app" href="https://teescucho.app">TE ESCUCHO</author>
   <content src="index.html" />
 

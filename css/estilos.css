@@ -23,7 +23,7 @@ button,a,input,select,textarea{ font:inherit; }
 /* Glass */
 .glass{ background:linear-gradient(150deg,rgba(255,255,255,.92),rgba(237,228,248,.82)); backdrop-filter:blur(14px); border:1.5px solid rgba(255,255,255,.75); box-shadow:0 18px 45px rgba(28,16,58,.28), inset 0 1px 0 #fff; }
 .glass-dark{ background:linear-gradient(150deg,rgba(73,51,109,.92),rgba(62,42,96,.88)); backdrop-filter:blur(14px); border:1.5px solid rgba(220,204,245,.35); box-shadow:0 18px 45px rgba(20,10,45,.45); }
-.card-in{ animation:cardIn .55s cubic-bezier(.22,1,.36,1) both; }
+.card-in{ animation:cardIn .55s cubic-bezier(.22,1,.36,1) backwards; }
 @keyframes cardIn{ from{ opacity:0; transform:translateY(18px) scale(.98) } to{ opacity:1; transform:none } }
 .fade-in{ animation:fadeIn .4s ease both; }
 @keyframes fadeIn{ from{opacity:0} to{opacity:1} }
@@ -47,8 +47,9 @@ button,a,input,select,textarea{ font:inherit; }
 .orb-core:active{ transform:scale(.96); }
 .orb-idle{ animation:breathe 4s ease-in-out infinite; }
 @keyframes breathe{ 0%,100%{ transform:scale(1)} 50%{ transform:scale(1.045)} }
-.orb-thinking{ animation:spinGlow 1.6s linear infinite; }
-@keyframes spinGlow{ 0%{ filter:hue-rotate(0deg) brightness(1)} 50%{ filter:hue-rotate(25deg) brightness(1.18)} 100%{ filter:hue-rotate(0deg) brightness(1)} }
+/* Pensando: sin cambiar el tono de los colores (antes hue-rotate); latido suave + órbita de puntos */
+.orb-thinking{ animation:thinkBeat 1.6s ease-in-out infinite; }
+@keyframes thinkBeat{ 0%,100%{ transform:scale(.985)} 50%{ transform:scale(1.025)} }
 .orb-alert{ background:radial-gradient(circle at 32% 28%, #fff 0%, #FFD9C2 25%, #F2A65A 55%, #B4552D 85%) !important; animation:alertShake .5s ease-in-out infinite; }
 @keyframes alertShake{ 0%,100%{transform:translateX(0)} 25%{transform:translateX(-3px)} 75%{transform:translateX(3px)} }
 .ring-pulse{ animation:ringPulse 1.8s ease-out infinite; }
@@ -95,6 +96,374 @@ input,select,textarea{ outline:none; }
   .particle,.orb-ring{ display:none !important; }
 }
 .reduce-motion .particle,.reduce-motion .orb-ring,.reduce-motion .wave-line{ display:none !important; }
-.reduce-motion *, .reduce-motion *::before,.reduce-motion *::after{ animation-duration:.01ms !important; transition-duration:.01ms !important; }
+.reduce-motion *, .reduce-motion *::before,.reduce-motion *::after{ animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
 
 @media (max-width:480px){ .orb-core{ } }
+
+/* =====================================================================
+   TE ESCUCHO 1.3 · Movimiento, profundidad y personalidad de Sam
+   Solo se usan los colores de la identidad (#49336D #7655A6 #DCCCF5
+   #EDE4F8 #55BDB2 #BCE9E4 #FFF7EE #35313D) y los naranjas de alerta
+   que ya existían. Todo anima transform/opacity (gama media Android).
+   ===================================================================== */
+@property --te-ang{ syntax:"<angle>"; inherits:false; initial-value:0deg; }
+:where(button,.chip){ position:relative; }
+.te-ease{ transition-timing-function:cubic-bezier(.22,1,.36,1); }
+
+/* ---------- Fondo vivo: auroras y partículas que titilan ---------- */
+.aurora{ position:absolute; border-radius:9999px; pointer-events:none; opacity:.42; will-change:transform; }
+.aurora.a1{ width:70vmax; height:70vmax; left:-25vmax; top:-30vmax; background:radial-gradient(circle,rgba(85,189,178,.55),rgba(85,189,178,0) 62%); animation:auroraA 26s ease-in-out infinite alternate; }
+.aurora.a2{ width:60vmax; height:60vmax; right:-28vmax; bottom:-24vmax; background:radial-gradient(circle,rgba(220,204,245,.45),rgba(220,204,245,0) 60%); animation:auroraB 32s ease-in-out infinite alternate; }
+@keyframes auroraA{ to{ transform:translate3d(14vmax,10vmax,0) scale(1.12) } }
+@keyframes auroraB{ to{ transform:translate3d(-12vmax,-8vmax,0) scale(.9) } }
+.particle::after{ content:""; position:absolute; inset:0; border-radius:inherit; background:inherit; animation:twinkle 3.2s ease-in-out infinite; }
+@keyframes twinkle{ 0%,100%{ opacity:.2 } 50%{ opacity:1 } }
+
+/* ---------- Transición entre pantallas y aparición escalonada ---------- */
+.view-stage{ animation:viewIn .48s cubic-bezier(.22,1,.36,1) backwards; }
+@keyframes viewIn{ from{ opacity:0; transform:translate3d(0,16px,0) scale(.985) } to{ opacity:1; transform:none } }
+.view-stage > section > *{ animation:cardIn .5s cubic-bezier(.22,1,.36,1) backwards; }
+.view-stage > section > *:nth-child(2){ animation-delay:.04s } .view-stage > section > *:nth-child(3){ animation-delay:.08s }
+.view-stage > section > *:nth-child(4){ animation-delay:.12s } .view-stage > section > *:nth-child(5){ animation-delay:.16s }
+.view-stage > section > *:nth-child(6){ animation-delay:.2s } .view-stage > section > *:nth-child(7){ animation-delay:.24s }
+.view-stage > section > *:nth-child(n+8){ animation-delay:.28s }
+.view-stage > section > .grid > *{ animation:cardIn .5s cubic-bezier(.22,1,.36,1) backwards; }
+
+/* ---------- Pulsación de botones: onda + profundidad 3D ---------- */
+.fx-ripple{ position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none; }
+.fx-ripple > i{ position:absolute; width:var(--d); height:var(--d); left:var(--x); top:var(--y); margin:calc(var(--d) / -2) 0 0 calc(var(--d) / -2); border-radius:9999px;
+  background:radial-gradient(circle,rgba(188,233,228,.55) 0%,rgba(85,189,178,.25) 45%,rgba(85,189,178,0) 70%); transform:scale(0); animation:rippleOut .6s cubic-bezier(.22,1,.36,1) forwards; }
+@keyframes rippleOut{ 70%{ opacity:1 } to{ transform:scale(1); opacity:0 } }
+button,.chip,.tap{ transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .2s ease, background-color .2s ease, color .2s ease; }
+button:active:not(:disabled):not(.orb-core):not(.no-press),.chip:active{ transform:scale(.96); }
+.tilt{ transform-style:preserve-3d; }
+.tilt:active{ transform:perspective(700px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(.975) !important; }
+.tilt .ico{ display:inline-block; transition:transform .35s cubic-bezier(.34,1.56,.64,1); }
+.tilt:active .ico,.tilt:hover .ico{ transform:translateZ(18px) scale(1.18) rotate(-6deg); }
+.tilt::before{ content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.65) 48%,transparent 62%); transform:translateX(-120%); animation:sheen 1.1s .35s cubic-bezier(.22,1,.36,1) backwards; opacity:0; }
+@keyframes sheen{ from{ transform:translateX(-120%); opacity:1 } to{ transform:translateX(120%); opacity:0 } }
+.num-badge{ transition:transform .3s cubic-bezier(.34,1.56,.64,1); }
+.tilt:active .num-badge{ transform:scale(1.15); }
+.btn-primary,.btn-teal{ isolation:isolate; }
+.btn-teal::after{ content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; background:linear-gradient(115deg,transparent 35%,rgba(255,255,255,.45) 50%,transparent 65%); transform:translateX(-120%); animation:sheenLoop 3.6s 1s ease-in-out infinite; }
+@keyframes sheenLoop{ 0%,55%{ transform:translateX(-120%) } 85%,100%{ transform:translateX(120%) } }
+
+/* ---------- Bordes animados en elementos importantes ---------- */
+.border-glow{ position:relative; }
+.border-glow::before{ content:""; position:absolute; inset:0; border-radius:inherit; padding:2px; pointer-events:none; z-index:0;
+  background:conic-gradient(from var(--te-ang),rgba(85,189,178,0) 0deg,#55BDB2 60deg,#BCE9E4 100deg,rgba(220,204,245,0) 160deg,rgba(220,204,245,0) 200deg,#DCCCF5 260deg,#7655A6 300deg,rgba(85,189,178,0) 360deg);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+  animation:borderSpin 6s linear infinite; }
+.border-glow > *{ position:relative; z-index:1; }
+@keyframes borderSpin{ to{ --te-ang:360deg } }
+
+/* ---------- Orbe de Sam: estados con personalidad ---------- */
+.orb-aura{ position:absolute; border-radius:9999px; pointer-events:none; background:radial-gradient(circle,rgba(188,233,228,.55) 0%,rgba(85,189,178,.28) 38%,rgba(118,85,166,0) 70%); opacity:.55; transform:scale(1); transition:opacity .5s ease; }
+.orb-s-idle .orb-aura{ animation:auraBreath 4s ease-in-out infinite; }
+@keyframes auraBreath{ 0%,100%{ transform:scale(.92); opacity:.35 } 50%{ transform:scale(1.08); opacity:.6 } }
+.orb-s-listening .orb-aura{ opacity:.75; animation:auraBreath 1.6s ease-in-out infinite; }
+.orb-s-speaking .orb-aura{ opacity:.9; animation:auraTalk 1.1s ease-in-out infinite; }
+@keyframes auraTalk{ 0%,100%{ transform:scale(1) } 30%{ transform:scale(1.12) } 60%{ transform:scale(1.03) } }
+.orb-s-thinking .orb-aura{ opacity:.5; }
+.orb-s-alert .orb-aura{ background:radial-gradient(circle,rgba(242,166,90,.55) 0%,rgba(242,166,90,0) 68%); opacity:.85; }
+.orb-listening{ animation:listenSway 2.4s ease-in-out infinite; }
+@keyframes listenSway{ 0%,100%{ transform:translate3d(0,0,0) rotate(0) } 25%{ transform:translate3d(-2px,-3px,0) rotate(-2deg) } 75%{ transform:translate3d(2px,-1px,0) rotate(2deg) } }
+.orb-speaking{ animation:speakBob 1.1s ease-in-out infinite; }
+@keyframes speakBob{ 0%,100%{ transform:scale(1.04) } 40%{ transform:scale(1.07) } }
+.orb-shine{ position:absolute; left:16%; top:10%; width:44%; height:30%; border-radius:50%; pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(255,255,255,.9),rgba(255,255,255,0) 70%); transform:rotate(-24deg); opacity:.75; }
+.orb-s-idle .orb-shine{ animation:shineDrift 6s ease-in-out infinite; }
+@keyframes shineDrift{ 0%,100%{ transform:rotate(-24deg) translate3d(0,0,0) } 50%{ transform:rotate(-18deg) translate3d(6px,3px,0) } }
+.orb-orbit{ position:absolute; inset:-12px; border-radius:9999px; pointer-events:none; opacity:0; transition:opacity .4s ease; }
+.orb-orbit > i{ position:absolute; left:50%; top:-5px; width:11px; height:11px; margin-left:-5.5px; border-radius:9999px; background:#BCE9E4; box-shadow:0 0 12px rgba(188,233,228,.9); }
+.orb-orbit > i:nth-child(2){ top:auto; bottom:-5px; background:#DCCCF5; box-shadow:0 0 12px rgba(220,204,245,.9); }
+.orb-orbit > i:nth-child(3){ left:auto; right:-5px; top:50%; margin-top:-4px; width:8px; height:8px; background:#55BDB2; }
+.orb-s-thinking .orb-orbit{ opacity:1; animation:orbit 1.4s linear infinite; }
+.orb-s-idle .orb-orbit{ opacity:.55; animation:orbit 14s linear infinite; }
+.orb-s-idle .orb-orbit > i:nth-child(n+2){ display:none; }
+@keyframes orbit{ to{ transform:rotate(360deg) } }
+.orb-burst{ position:absolute; border-radius:9999px; pointer-events:none; border:3px solid #BCE9E4; opacity:0; }
+.orb-burst.b2{ border-color:#55BDB2; border-width:2px; }
+.orb-spark{ position:absolute; width:10px; height:10px; border-radius:9999px; background:#BCE9E4; box-shadow:0 0 10px #55BDB2; opacity:0; pointer-events:none; }
+.bubble-in{ animation:bubbleIn .45s cubic-bezier(.34,1.56,.64,1) backwards; transform-origin:50% 0; }
+@keyframes bubbleIn{ from{ opacity:0; transform:translate3d(0,-6px,0) scale(.92) } to{ opacity:1; transform:none } }
+.sam-bubble{ position:relative; display:inline-block; background:rgba(255,247,238,.12); border:1.5px solid rgba(188,233,228,.4); border-radius:18px; padding:8px 14px; }
+.sam-bubble::before{ content:""; position:absolute; left:50%; top:-7px; width:12px; height:12px; margin-left:-6px; transform:rotate(45deg); background:inherit; border-left:inherit; border-top:inherit; }
+.eq-speak{ width:6px; border-radius:99px; background:linear-gradient(#BCE9E4,#55BDB2); animation:eqTalk .9s ease-in-out infinite; transform-origin:50% 100%; }
+@keyframes eqTalk{ 0%,100%{ transform:scaleY(.4) } 30%{ transform:scaleY(1) } 60%{ transform:scaleY(.6) } }
+.eq-bar{ transform-origin:50% 100%; }
+
+/* Mini Sam (cabecera): el mismo orbe en pequeño, en todas las pantallas */
+.sam-mini{ position:relative; width:22px; height:22px; flex-shrink:0; }
+.sam-mini > b{ position:absolute; inset:0; border-radius:9999px; background:radial-gradient(circle at 32% 28%,#fff 0%,#BCE9E4 24%,#55BDB2 52%,#7655A6 82%,#49336D 100%); box-shadow:0 0 0 2px rgba(255,255,255,.7),0 4px 10px rgba(73,51,109,.35); }
+.sam-mini > s{ position:absolute; inset:-4px; border-radius:9999px; border:2px solid rgba(85,189,178,.6); opacity:0; }
+.sam-mini.m-idle > b{ animation:breathe 4s ease-in-out infinite; }
+.sam-mini.m-listening > s{ animation:ringPulse 1.4s ease-out infinite; }
+.sam-mini.m-listening > b{ animation:listenSway 2.4s ease-in-out infinite; }
+.sam-mini.m-speaking > s{ border-color:rgba(118,85,166,.7); animation:ringPulse 1s ease-out infinite; }
+.sam-mini.m-speaking > b{ animation:speakBob 1.1s ease-in-out infinite; }
+.sam-mini.m-thinking > s{ opacity:1; border-color:transparent; border-top-color:#55BDB2; border-right-color:#DCCCF5; animation:orbit .9s linear infinite; }
+.sam-mini.m-alert > b{ background:radial-gradient(circle at 32% 28%,#fff 0%,#FFD9C2 25%,#F2A65A 55%,#B4552D 85%); animation:alertShake .5s ease-in-out infinite; }
+
+/* ---------- Cámara futurista ---------- */
+.cam-stage{ position:relative; overflow:hidden; }
+.cam-hud{ position:absolute; inset:0; pointer-events:none; }
+.cam-corner{ position:absolute; width:34px; height:34px; border:3px solid #BCE9E4; filter:drop-shadow(0 0 6px rgba(85,189,178,.8)); animation:cornerIn .7s cubic-bezier(.22,1,.36,1) backwards; }
+.cam-corner.tl{ left:14px; top:14px; border-right:0; border-bottom:0; border-top-left-radius:12px; }
+.cam-corner.tr{ right:14px; top:14px; border-left:0; border-bottom:0; border-top-right-radius:12px; animation-delay:.06s; }
+.cam-corner.bl{ left:14px; bottom:14px; border-right:0; border-top:0; border-bottom-left-radius:12px; animation-delay:.12s; }
+.cam-corner.br{ right:14px; bottom:14px; border-left:0; border-top:0; border-bottom-right-radius:12px; animation-delay:.18s; }
+@keyframes cornerIn{ from{ opacity:0; transform:scale(1.6) } to{ opacity:1; transform:none } }
+.cam-hud.live .cam-corner{ animation:cornerIn .7s cubic-bezier(.22,1,.36,1) backwards, cornerBreath 2.6s 1s ease-in-out infinite; }
+@keyframes cornerBreath{ 0%,100%{ opacity:1 } 50%{ opacity:.55 } }
+.cam-scan{ position:absolute; left:0; right:0; top:0; height:34%; pointer-events:none;
+  background:linear-gradient(180deg,rgba(85,189,178,0) 0%,rgba(85,189,178,.10) 70%,rgba(188,233,228,.55) 98%,rgba(255,255,255,.9) 100%);
+  border-bottom:2px solid rgba(188,233,228,.95); box-shadow:0 6px 18px rgba(85,189,178,.55); animation:scanMove 3.2s cubic-bezier(.45,0,.55,1) infinite; will-change:transform; }
+@keyframes scanMove{ 0%{ transform:translate3d(0,-100%,0) } 100%{ transform:translate3d(0,300%,0) } }
+.cam-grid{ position:absolute; inset:0; opacity:.16; pointer-events:none;
+  background-image:linear-gradient(rgba(188,233,228,.9) 1px,transparent 1px),linear-gradient(90deg,rgba(188,233,228,.9) 1px,transparent 1px); background-size:44px 44px;
+  -webkit-mask:radial-gradient(ellipse at center,#000 30%,transparent 75%); mask:radial-gradient(ellipse at center,#000 30%,transparent 75%); }
+.cam-lines{ position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+.cam-lines > i{ position:absolute; left:-40%; width:40%; height:2px; border-radius:2px; background:linear-gradient(90deg,rgba(188,233,228,0),#BCE9E4,rgba(188,233,228,0)); animation:lineRun 2.8s linear infinite; }
+.cam-lines > i:nth-child(1){ top:22%; } .cam-lines > i:nth-child(2){ top:58%; animation-delay:1.1s; animation-duration:3.4s; } .cam-lines > i:nth-child(3){ top:80%; animation-delay:.5s; animation-duration:2.4s; }
+@keyframes lineRun{ to{ transform:translate3d(350%,0,0) } }
+.cam-boot{ position:absolute; inset:0; background:#241739; pointer-events:none; animation:irisOpen .9s cubic-bezier(.22,1,.36,1) forwards; }
+@keyframes irisOpen{ 0%{ clip-path:circle(75% at 50% 50%); opacity:1 } 100%{ clip-path:circle(0% at 50% 50%); opacity:.4 } }
+.cam-boot-ring{ position:absolute; left:50%; top:50%; width:120px; height:120px; margin:-60px 0 0 -60px; border-radius:9999px; border:3px solid #55BDB2; pointer-events:none; animation:bootRing .9s cubic-bezier(.22,1,.36,1) forwards; }
+@keyframes bootRing{ from{ transform:scale(.2); opacity:1 } to{ transform:scale(3.4); opacity:0 } }
+.cam-flash{ position:absolute; inset:0; background:#FFF7EE; pointer-events:none; animation:flash .45s ease-out forwards; }
+@keyframes flash{ from{ opacity:.85 } to{ opacity:0 } }
+.cam-analyze{ position:absolute; inset:0; pointer-events:none; background:rgba(36,23,57,.28); animation:fadeIn .3s ease both; }
+.cam-analyze .cam-scan{ animation-duration:1.4s; height:40%; }
+.cam-pill{ position:absolute; left:50%; bottom:14px; transform:translateX(-50%); white-space:nowrap; pointer-events:none;
+  background:rgba(73,51,109,.86); color:#FFF7EE; font-weight:800; font-size:.9rem; padding:6px 14px; border-radius:999px; border:1.5px solid rgba(188,233,228,.6); box-shadow:0 6px 18px rgba(20,10,45,.35); }
+.cam-off-icon{ position:relative; display:inline-grid; place-items:center; width:88px; height:88px; }
+.cam-off-icon::before,.cam-off-icon::after{ content:""; position:absolute; inset:0; border-radius:9999px; border:2px solid rgba(188,233,228,.55); animation:ringPulse 2.2s ease-out infinite; }
+.cam-off-icon::after{ animation-delay:1.1s; }
+.cam-spin{ width:26px; height:26px; border-radius:9999px; border:3px solid rgba(188,233,228,.25); border-top-color:#55BDB2; animation:orbit .8s linear infinite; display:inline-block; vertical-align:middle; }
+
+/* Recuadros sobre objetos detectados (resultados reales) */
+.det-layer{ position:absolute; inset:0; pointer-events:none; }
+.det-box{ position:absolute; border:2.5px solid #BCE9E4; border-radius:14px; box-shadow:0 0 0 1px rgba(73,51,109,.35),0 0 18px rgba(85,189,178,.55),inset 0 0 18px rgba(85,189,178,.25);
+  animation:boxIn .55s cubic-bezier(.34,1.56,.64,1) backwards; transition:left .3s cubic-bezier(.22,1,.36,1),top .3s cubic-bezier(.22,1,.36,1),width .3s cubic-bezier(.22,1,.36,1),height .3s cubic-bezier(.22,1,.36,1); }
+.det-box::before{ content:""; position:absolute; inset:-2.5px; border-radius:inherit; border:2.5px solid #55BDB2; opacity:0; animation:boxPing 1.2s .25s ease-out backwards; }
+.det-box.near{ border-color:#F2C894; box-shadow:0 0 0 1px rgba(73,51,109,.35),0 0 20px rgba(242,166,90,.6); }
+@keyframes boxIn{ from{ opacity:0; transform:scale(1.25) } to{ opacity:1; transform:none } }
+@keyframes boxPing{ from{ opacity:.9; transform:scale(1) } to{ opacity:0; transform:scale(1.18) } }
+.det-label{ position:absolute; left:-2px; top:-2px; transform:translateY(-100%); white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis;
+  background:linear-gradient(135deg,#49336D,#7655A6); color:#fff; font-weight:800; font-size:.78rem; padding:3px 10px; border-radius:10px 10px 10px 2px; border:1.5px solid rgba(188,233,228,.7);
+  animation:labelIn .5s .15s cubic-bezier(.22,1,.36,1) backwards; }
+.det-box.inside .det-label{ transform:none; top:4px; left:4px; }
+@keyframes labelIn{ from{ opacity:0; clip-path:inset(0 100% 0 0) } to{ opacity:1; clip-path:inset(0 0 0 0) } }
+.found-burst{ position:absolute; inset:0; pointer-events:none; border-radius:inherit; animation:foundGlow 1.1s ease-out forwards;
+  background:radial-gradient(circle at 50% 50%,rgba(188,233,228,.45),rgba(85,189,178,0) 60%); }
+@keyframes foundGlow{ from{ opacity:1; transform:scale(.7) } to{ opacity:0; transform:scale(1.4) } }
+
+/* ---------- Estados, carga y confirmaciones ---------- */
+.te-dots{ display:inline-flex; gap:4px; vertical-align:middle; margin-left:6px; }
+.te-dots > i{ width:7px; height:7px; border-radius:9999px; background:currentColor; animation:dotHop 1.1s ease-in-out infinite; }
+.te-dots > i:nth-child(2){ animation-delay:.15s } .te-dots > i:nth-child(3){ animation-delay:.3s }
+@keyframes dotHop{ 0%,60%,100%{ transform:translateY(0); opacity:.45 } 30%{ transform:translateY(-5px); opacity:1 } }
+.bar-shimmer{ position:relative; overflow:hidden; }
+.bar-shimmer::after{ content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent); transform:translateX(-100%); animation:shimmer 1.4s ease-in-out infinite; }
+@keyframes shimmer{ to{ transform:translateX(100%) } }
+.radar{ position:relative; display:inline-block; width:12px; height:12px; border-radius:9999px; background:#55BDB2; vertical-align:middle; margin-right:8px; }
+.radar::after{ content:""; position:absolute; inset:0; border-radius:inherit; background:#55BDB2; animation:radarPing 1.4s ease-out infinite; }
+@keyframes radarPing{ from{ transform:scale(1); opacity:.8 } to{ transform:scale(3); opacity:0 } }
+.status-pop{ animation:popIn .5s cubic-bezier(.34,1.56,.64,1) backwards; }
+.fx-toast{ position:fixed; left:50%; top:18px; z-index:120; transform:translateX(-50%); pointer-events:none; display:flex; align-items:center; gap:10px;
+  background:linear-gradient(135deg,#49336D,#7655A6); color:#FFF7EE; font-weight:900; padding:10px 18px 10px 10px; border-radius:999px; border:2px solid rgba(188,233,228,.7);
+  box-shadow:0 14px 34px rgba(20,10,45,.45); animation:toastIn 1.9s cubic-bezier(.22,1,.36,1) forwards; }
+.fx-toast .chk{ width:30px; height:30px; border-radius:9999px; background:#55BDB2; display:grid; place-items:center; }
+.fx-toast .chk path{ stroke-dasharray:30; stroke-dashoffset:30; animation:drawWave .45s .2s ease forwards; }
+@keyframes toastIn{ 0%{ opacity:0; transform:translate(-50%,-16px) scale(.9) } 14%,80%{ opacity:1; transform:translate(-50%,0) scale(1) } 100%{ opacity:0; transform:translate(-50%,-10px) scale(.96) } }
+
+/* ---------- Barra inferior: indicador que se desliza ---------- */
+.nav-pill{ position:absolute; top:8px; bottom:8px; left:8px; border-radius:16px; background:#49336D; box-shadow:0 8px 20px rgba(73,51,109,.45); transition:transform .45s cubic-bezier(.34,1.3,.64,1),opacity .25s ease; }
+.nav-item[aria-current="page"] .nav-ico{ animation:icoHop .55s cubic-bezier(.34,1.56,.64,1); }
+@keyframes icoHop{ 0%{ transform:translateY(0) scale(1) } 40%{ transform:translateY(-6px) scale(1.2) } 100%{ transform:none } }
+
+/* ---------- Pantalla de espera ---------- */
+.standby-ripple{ position:relative; display:inline-grid; place-items:center; width:120px; height:120px; }
+.standby-ripple > i{ position:absolute; inset:0; border-radius:9999px; border:2px solid rgba(188,233,228,.6); animation:ringPulse 2.6s ease-out infinite; }
+.standby-ripple > i:nth-child(2){ animation-delay:.85s } .standby-ripple > i:nth-child(3){ animation-delay:1.7s }
+.logo-breathe{ animation:breathe 4.5s ease-in-out infinite; }
+
+/* =====================================================================
+   Capa cinematográfica (v1.3): profundidad, luz y presentación premium.
+   Misma paleta. Solo transform/opacity salvo un desenfoque breve al
+   cambiar de pantalla (se quita con «reducir movimiento»).
+   ===================================================================== */
+
+/* ---------- Transición entre pantallas: profundidad + desenfoque + barrido de luz ---------- */
+.view-stage{ animation:viewDepth .62s cubic-bezier(.16,1,.3,1) backwards; transform-origin:50% 0; }
+@keyframes viewDepth{
+  0%{ opacity:0; transform:perspective(1000px) translate3d(0,26px,-140px) rotateX(7deg); filter:blur(7px) }
+  60%{ filter:blur(0) }
+  100%{ opacity:1; transform:none; filter:none }
+}
+.view-wipe{ position:fixed; inset:0; z-index:60; pointer-events:none; overflow:hidden; }
+.view-wipe::before{ content:""; position:absolute; top:-20%; bottom:-20%; left:0; width:55%;
+  background:linear-gradient(100deg,rgba(188,233,228,0) 0%,rgba(188,233,228,.22) 40%,rgba(255,247,238,.35) 50%,rgba(220,204,245,.2) 60%,rgba(220,204,245,0) 100%);
+  transform:translate3d(-120%,0,0) skewX(-12deg); animation:wipeRun .75s cubic-bezier(.65,0,.35,1) forwards; }
+@keyframes wipeRun{ to{ transform:translate3d(260%,0,0) skewX(-12deg) } }
+
+/* ---------- Entradas desde distintas direcciones ---------- */
+.view-stage > section > *{ animation:cineUp .6s cubic-bezier(.16,1,.3,1) backwards; }
+.view-stage > section > *:nth-child(4n+2){ animation-name:cineL; }
+.view-stage > section > *:nth-child(4n+3){ animation-name:cineR; }
+.view-stage > section > *:nth-child(4n){ animation-name:cineZoom; }
+@keyframes cineUp{ from{ opacity:0; transform:perspective(900px) translate3d(0,34px,-60px) rotateX(10deg) } to{ opacity:1; transform:none } }
+@keyframes cineL{ from{ opacity:0; transform:perspective(900px) translate3d(-38px,10px,-40px) rotateY(12deg) } to{ opacity:1; transform:none } }
+@keyframes cineR{ from{ opacity:0; transform:perspective(900px) translate3d(38px,10px,-40px) rotateY(-12deg) } to{ opacity:1; transform:none } }
+@keyframes cineZoom{ from{ opacity:0; transform:scale(.88) } to{ opacity:1; transform:none } }
+/* Tarjetas del menú: presentación tipo lanzamiento, alternando lados */
+.view-stage > section > .grid > *{ animation:cardFlipL .7s cubic-bezier(.16,1,.3,1) backwards; transform-origin:0 50%; }
+.view-stage > section > .grid > *:nth-child(even){ animation-name:cardFlipR; transform-origin:100% 50%; }
+@keyframes cardFlipL{ from{ opacity:0; transform:perspective(800px) translate3d(-24px,18px,-80px) rotateY(28deg) } to{ opacity:1; transform:none } }
+@keyframes cardFlipR{ from{ opacity:0; transform:perspective(800px) translate3d(24px,18px,-80px) rotateY(-28deg) } to{ opacity:1; transform:none } }
+.tilt .ico{ filter:drop-shadow(0 0 0 rgba(85,189,178,0)); animation:icoReveal .8s cubic-bezier(.34,1.56,.64,1) backwards; animation-delay:inherit; }
+@keyframes icoReveal{ from{ transform:scale(0) rotate(-40deg) } to{ transform:none } }
+
+/* ---------- Tipografía dinámica ---------- */
+.view-stage h1:not(.sr-only){ animation:titleIn .8s cubic-bezier(.16,1,.3,1) backwards; transform-origin:0 100%; }
+@keyframes titleIn{
+  0%{ opacity:0; clip-path:inset(0 0 100% 0); transform:translate3d(0,60%,0) scale(1.06); letter-spacing:.18em }
+  100%{ opacity:1; clip-path:inset(0 0 0 0); transform:none; letter-spacing:normal }
+}
+.view-stage h1:not(.sr-only) + p{ animation:subIn .7s .15s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes subIn{ from{ opacity:0; transform:translate3d(-14px,0,0) } to{ opacity:1; transform:none } }
+.type-in{ display:inline-block; animation:typeIn .9s .1s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes typeIn{ from{ opacity:0; transform:scale(1.25); letter-spacing:.3em } to{ opacity:1; transform:none; letter-spacing:normal } }
+.word-in > span{ display:inline-block; animation:wordIn .6s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes wordIn{ from{ opacity:0; transform:translate3d(0,14px,0) rotateX(-70deg) } to{ opacity:1; transform:none } }
+
+/* ---------- Escenario de Sam: plano de cámara, objetos 3D y luz ---------- */
+.sam-stage{ position:relative; display:flex; justify-content:center; perspective:900px; }
+.sam-cam{ transform-style:preserve-3d; transition:transform .9s cubic-bezier(.16,1,.3,1); animation:camDolly .95s .1s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes camDolly{ from{ opacity:0; transform:translate3d(0,40px,-260px) rotateX(18deg) } to{ opacity:1; transform:none } }
+.sam-stage.st-listening .sam-cam{ transform:translate3d(0,0,40px); }
+.sam-stage.st-speaking .sam-cam{ transform:translate3d(0,0,24px); }
+.sam-stage.st-thinking .sam-cam{ transform:translate3d(0,0,-30px) rotateX(4deg); }
+.orb-float{ transform-style:flat; animation:orbFloat 9s ease-in-out infinite; }
+@keyframes orbFloat{
+  0%,100%{ transform:translate3d(0,0,0) rotateY(-9deg) rotateX(4deg) }
+  25%{ transform:translate3d(0,-6px,26px) rotateY(0deg) rotateX(-2deg) }
+  50%{ transform:translate3d(0,-2px,-20px) rotateY(9deg) rotateX(3deg) }
+  75%{ transform:translate3d(0,-8px,14px) rotateY(2deg) rotateX(-4deg) }
+}
+.orb-wrap{ transform-style:flat; }
+/* Anillos tridimensionales que giran alrededor de Sam (pasan por delante y por detrás) */
+.ring3d{ position:absolute; border-radius:9999px; pointer-events:none; transform-style:preserve-3d; }
+.ring3d > span{ position:absolute; inset:0; border-radius:inherit; border:2px solid rgba(188,233,228,.55); box-shadow:0 0 14px rgba(85,189,178,.35); animation:ringSpin 14s linear infinite; }
+.ring3d > span::after{ content:""; position:absolute; left:50%; top:-5px; width:10px; height:10px; margin-left:-5px; border-radius:9999px; background:#BCE9E4; box-shadow:0 0 14px #55BDB2,0 0 4px #fff; }
+.ring3d.r1{ transform:rotateX(74deg) rotateY(-14deg); }
+.ring3d.r2{ transform:rotateX(68deg) rotateY(38deg); }
+.ring3d.r2 > span{ border-color:rgba(220,204,245,.45); animation-duration:20s; animation-direction:reverse; box-shadow:0 0 14px rgba(118,85,166,.35); }
+.ring3d.r2 > span::after{ background:#DCCCF5; box-shadow:0 0 14px #7655A6,0 0 4px #fff; }
+@keyframes ringSpin{ to{ transform:rotateZ(360deg) } }
+.orb-s-thinking .ring3d > span{ animation-duration:2.4s; }
+.orb-s-listening .ring3d > span{ animation-duration:7s; border-color:rgba(85,189,178,.75); }
+.orb-s-speaking .ring3d > span{ animation-duration:5s; }
+.orb-s-alert .ring3d > span{ border-color:rgba(242,166,90,.6); }
+/* Luz realista: reflejo que acompaña el giro, brillo especular y chispa */
+.orb-core{ overflow:visible; -webkit-backface-visibility:hidden; backface-visibility:hidden; }
+.orb-shade{ position:absolute; inset:0; border-radius:9999px; pointer-events:none;
+  background:radial-gradient(circle at 72% 80%,rgba(73,51,109,.45),rgba(73,51,109,0) 55%); animation:shadeTurn 9s ease-in-out infinite; }
+@keyframes shadeTurn{ 0%,100%{ transform:rotate(0) } 50%{ transform:rotate(-28deg) } }
+.orb-glint{ position:absolute; left:24%; top:18%; width:26px; height:26px; pointer-events:none; animation:glint 5s ease-in-out infinite; }
+.orb-glint::before,.orb-glint::after{ content:""; position:absolute; left:50%; top:50%; width:100%; height:2px; margin:-1px 0 0 -50%; border-radius:2px; background:linear-gradient(90deg,rgba(255,255,255,0),#fff,rgba(255,255,255,0)); }
+.orb-glint::after{ transform:rotate(90deg); }
+@keyframes glint{ 0%,70%,100%{ opacity:0; transform:scale(.3) rotate(0) } 80%{ opacity:1; transform:scale(1) rotate(45deg) } 90%{ opacity:0; transform:scale(.5) rotate(90deg) } }
+.orb-reflect{ position:absolute; left:50%; bottom:-34px; width:70%; height:22px; margin-left:-35%; border-radius:50%; pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(85,189,178,.45),rgba(85,189,178,0) 70%); animation:reflectPulse 4s ease-in-out infinite; }
+@keyframes reflectPulse{ 0%,100%{ opacity:.55; transform:scaleX(.9) } 50%{ opacity:.85; transform:scaleX(1.05) } }
+/* Ecualizador circular: reacciona cuando la persona habla y cuando Sam habla */
+.orb-eq{ position:absolute; border-radius:9999px; pointer-events:none; opacity:0; transition:opacity .4s ease; }
+.orb-eq > i{ position:absolute; left:50%; top:50%; width:4px; height:16px; margin:-8px 0 0 -2px; border-radius:4px; transform-origin:50% 50%; }
+.orb-eq > i > b{ display:block; width:100%; height:100%; border-radius:inherit; background:linear-gradient(#BCE9E4,#55BDB2); transform-origin:50% 100%; animation:eqRad 1s ease-in-out infinite; }
+@keyframes eqRad{ 0%,100%{ transform:scaleY(.35) } 50%{ transform:scaleY(1) } }
+.orb-s-listening .orb-eq,.orb-s-speaking .orb-eq{ opacity:1; }
+.orb-s-speaking .orb-eq > i > b{ background:linear-gradient(#DCCCF5,#7655A6); animation-duration:.8s; }
+/* Destello que cruza el panel de Sam */
+.flare{ position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none; z-index:0; }
+.flare::before{ content:""; position:absolute; top:-30%; bottom:-30%; width:40%; left:0;
+  background:linear-gradient(100deg,rgba(188,233,228,0),rgba(188,233,228,.16) 45%,rgba(255,247,238,.24) 50%,rgba(188,233,228,0) 60%);
+  transform:translate3d(-150%,0,0) skewX(-14deg); animation:flareRun 8s 1.2s cubic-bezier(.65,0,.35,1) infinite; }
+@keyframes flareRun{ 0%{ transform:translate3d(-150%,0,0) skewX(-14deg) } 22%,100%{ transform:translate3d(320%,0,0) skewX(-14deg) } }
+.ambient{ position:absolute; border-radius:9999px; pointer-events:none; z-index:0; }
+.ambient.l1{ width:160px; height:160px; left:-40px; top:-40px; background:radial-gradient(circle,rgba(85,189,178,.35),rgba(85,189,178,0) 70%); animation:ambDrift 11s ease-in-out infinite alternate; }
+.ambient.l2{ width:200px; height:200px; right:-60px; bottom:-60px; background:radial-gradient(circle,rgba(220,204,245,.28),rgba(220,204,245,0) 70%); animation:ambDrift 14s ease-in-out infinite alternate-reverse; }
+@keyframes ambDrift{ to{ transform:translate3d(30px,24px,0) scale(1.15) } }
+
+/* ---------- Capas flotantes alrededor de Sam (datos reales) ---------- */
+.float-chip{ position:absolute; z-index:4; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; font-size:12px; font-weight:800; color:#FFF7EE;
+  padding:6px 11px; border-radius:999px; background:linear-gradient(150deg,rgba(118,85,166,.72),rgba(73,51,109,.78)); border:1.5px solid rgba(188,233,228,.45);
+  box-shadow:0 10px 24px rgba(20,10,45,.35),inset 0 1px 0 rgba(255,255,255,.18); }
+.float-chip .dot{ width:7px; height:7px; border-radius:9999px; background:#55BDB2; box-shadow:0 0 8px #55BDB2; }
+.float-chip.f1{ left:0; top:14%; animation:chipInL .8s .55s cubic-bezier(.16,1,.3,1) backwards, bob 6s 1.4s ease-in-out infinite; }
+.float-chip.f2{ right:0; top:34%; animation:chipInR .8s .7s cubic-bezier(.16,1,.3,1) backwards, bob 7s 1.6s ease-in-out infinite reverse; }
+.float-chip.f3{ left:6px; bottom:12%; animation:chipInL .8s .85s cubic-bezier(.16,1,.3,1) backwards, bob 6.5s 1.8s ease-in-out infinite; }
+.float-chip.f4{ right:4px; bottom:6%; animation:chipInR .8s 1s cubic-bezier(.16,1,.3,1) backwards, bob 7.5s 2s ease-in-out infinite reverse; }
+@keyframes chipInL{ from{ opacity:0; transform:perspective(600px) translate3d(-40px,0,-80px) rotateY(30deg) } to{ opacity:1; transform:none } }
+@keyframes chipInR{ from{ opacity:0; transform:perspective(600px) translate3d(40px,0,-80px) rotateY(-30deg) } to{ opacity:1; transform:none } }
+@keyframes bob{ 0%,100%{ transform:translate3d(0,0,0) } 50%{ transform:translate3d(0,-7px,0) } }
+.float-chip.state{ transition:background .4s ease,border-color .4s ease; }
+.st-listening .float-chip.state{ border-color:#55BDB2; }
+.st-listening .float-chip.state .dot{ animation:radarPing 1.2s ease-out infinite; }
+
+/* ---------- Cámara: secuencia de apertura cinematográfica ---------- */
+.cam-bars{ position:absolute; inset:0; pointer-events:none; z-index:6; overflow:hidden; }
+.cam-bars::before,.cam-bars::after{ content:""; position:absolute; left:0; right:0; height:51%; background:#241739; z-index:6; pointer-events:none; }
+.cam-bars::before{ top:0; border-bottom:2px solid rgba(188,233,228,.7); animation:barUp .85s .15s cubic-bezier(.76,0,.24,1) forwards; }
+.cam-bars::after{ bottom:0; border-top:2px solid rgba(188,233,228,.7); animation:barDown .85s .15s cubic-bezier(.76,0,.24,1) forwards; }
+@keyframes barUp{ to{ transform:translate3d(0,-102%,0) } }
+@keyframes barDown{ to{ transform:translate3d(0,102%,0) } }
+.cam-title{ position:absolute; left:0; right:0; top:50%; z-index:7; margin-top:-12px; text-align:center; color:#BCE9E4; font-weight:900; font-size:13px; letter-spacing:.4em; pointer-events:none;
+  text-shadow:0 0 12px rgba(85,189,178,.9); animation:camTitle 1.1s cubic-bezier(.16,1,.3,1) forwards; }
+@keyframes camTitle{ 0%{ opacity:0; letter-spacing:.9em; transform:scale(1.1) } 30%{ opacity:1; letter-spacing:.4em; transform:none } 70%{ opacity:1 } 100%{ opacity:0; transform:scale(.94) } }
+.cam-stage video{ animation:camZoom 1.4s .2s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes camZoom{ from{ transform:scale(1.18) } to{ transform:none } }
+.cam-hud .cam-scan{ animation-delay:1s; }
+.cam-hud .cam-corner{ animation-delay:.75s; } .cam-hud .cam-corner.tr{ animation-delay:.81s } .cam-hud .cam-corner.bl{ animation-delay:.87s } .cam-hud .cam-corner.br{ animation-delay:.93s }
+.cam-reveal{ animation:productIn .9s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes productIn{ from{ opacity:0; transform:perspective(1000px) translate3d(0,40px,-120px) rotateX(16deg) } to{ opacity:1; transform:none } }
+
+/* ---------- Tarjeta de objeto detectado (datos reales) ---------- */
+.det-card{ position:absolute; left:12px; right:12px; bottom:12px; z-index:5; pointer-events:none; color:#FFF7EE;
+  background:linear-gradient(150deg,rgba(73,51,109,.92),rgba(118,85,166,.88)); border:1.5px solid rgba(188,233,228,.75); border-radius:16px; padding:8px 11px;
+  box-shadow:0 16px 40px rgba(20,10,45,.55),0 0 26px rgba(85,189,178,.45); overflow:hidden; transform-origin:50% 100%;
+  animation:detCardIn .75s cubic-bezier(.16,1,.3,1) backwards; }
+.det-card.below{ position:relative; left:auto; right:auto; bottom:auto; margin-top:10px; }
+@keyframes detCardIn{ 0%{ opacity:0; transform:perspective(700px) translate3d(0,30px,-120px) rotateX(-55deg) } 100%{ opacity:1; transform:none } }
+.det-card::after{ content:""; position:absolute; top:0; bottom:0; width:45%; left:0; background:linear-gradient(100deg,rgba(255,255,255,0),rgba(255,255,255,.35),rgba(255,255,255,0));
+  transform:translate3d(-130%,0,0) skewX(-14deg); animation:sheenOnce 1s .55s cubic-bezier(.65,0,.35,1) forwards; }
+@keyframes sheenOnce{ to{ transform:translate3d(330%,0,0) skewX(-14deg) } }
+.det-card .k{ font-size:11px; font-weight:900; letter-spacing:.14em; color:#BCE9E4; }
+.det-card .n{ font-size:1.05rem; font-weight:900; line-height:1.1; animation:typeIn .7s .25s cubic-bezier(.16,1,.3,1) backwards; display:inline-block; }
+.det-card .tags{ display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; }
+.det-card .tags span{ font-size:11px; font-weight:800; padding:2px 9px; border-radius:999px; background:rgba(255,247,238,.14); border:1px solid rgba(188,233,228,.45); animation:popIn .45s cubic-bezier(.34,1.56,.64,1) backwards; }
+.det-card .conf{ position:relative; height:4px; border-radius:99px; background:rgba(255,247,238,.18); margin-top:6px; overflow:hidden; }
+.det-card .conf > i{ position:absolute; inset:0; border-radius:inherit; background:linear-gradient(90deg,#55BDB2,#BCE9E4); transform-origin:0 50%; animation:confGrow .9s .35s cubic-bezier(.16,1,.3,1) backwards; }
+@keyframes confGrow{ from{ transform:scaleX(0) } }
+
+/* Movimiento reducido: sin profundidad, desenfoque ni adornos (la información se mantiene) */
+@media (prefers-reduced-motion: reduce){
+  .view-wipe,.ring3d,.orb-eq,.flare,.ambient,.orb-glint,.cam-bars::before,.cam-bars::after,.cam-title,.det-card::after{ display:none !important; }
+  .view-stage{ filter:none !important; }
+}
+.reduce-motion .view-wipe,.reduce-motion .ring3d,.reduce-motion .orb-eq,.reduce-motion .flare,.reduce-motion .ambient,.reduce-motion .orb-glint,
+.reduce-motion .cam-bars::before,.reduce-motion .cam-bars::after,.reduce-motion .cam-title,.reduce-motion .det-card::after{ display:none !important; }
+.reduce-motion .view-stage{ filter:none !important; }
+.reduce-motion .sam-cam{ transform:none !important; }
+
+/* ---------- Reducir movimiento: se conserva la información, se quita el adorno ---------- */
+@media (prefers-reduced-motion: reduce){
+  .aurora,.cam-scan,.cam-lines,.cam-grid,.cam-boot,.cam-boot-ring,.orb-orbit,.orb-burst,.orb-spark,.fx-ripple,.tilt::before,.btn-teal::after,.particle::after,.border-glow::before,.standby-ripple > i{ display:none !important; }
+}
+.reduce-motion .aurora,.reduce-motion .cam-scan,.reduce-motion .cam-lines,.reduce-motion .cam-grid,.reduce-motion .cam-boot,.reduce-motion .cam-boot-ring,.reduce-motion .orb-orbit,.reduce-motion .orb-burst,.reduce-motion .orb-spark,
+.reduce-motion .fx-ripple,.reduce-motion .tilt::before,.reduce-motion .btn-teal::after,.reduce-motion .particle::after,.reduce-motion .border-glow::before,.reduce-motion .standby-ripple > i{ display:none !important; }
+.reduce-motion .tilt:active{ transform:scale(.98) !important; }
+/* Alto contraste: los efectos de luz no deben restar legibilidad */
+.hc-light .aurora,.hc-dark .aurora,.hc-light .border-glow::before{ display:none; }

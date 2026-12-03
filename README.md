@@ -1,5 +1,25 @@
 # TE ESCUCHO — Tu mundo, sin límites
 
+## Novedades de la versión 1.3: movimiento cinematográfico (misma identidad, mismos colores)
+Todos los efectos usan solo la paleta original (`#49336D`, `#7655A6`, `#DCCCF5`, `#EDE4F8`, `#55BDB2`, `#BCE9E4`, `#FFF7EE`, `#35313D`) y los naranjas de alerta que ya existían. No cambian la lógica de voz, cámara ni reconocimiento.
+- **Sam protagonista en 3D:** flota, gira despacio, se acerca y se aleja; anillos tridimensionales, reflejo, brillo especular y destellos. Estados con personalidad: respira en reposo, se balancea al escuchar, órbita de puntos al pensar, halo luminoso al hablar, alerta naranja.
+- **Ondas sincronizadas:** ecualizador circular que late con cada palabra de Sam (evento `onboundary` de la voz web) y con cada fragmento que reconoce de la persona (sin abrir un segundo micrófono). En la voz nativa de Android, que no informa las palabras, las ondas siguen un ritmo propio.
+- **Capas flotantes** alrededor de Sam con datos reales (habitación, modo, estado, solo voz) y **mini Sam** en la cabecera de todas las pantallas.
+- **Transiciones con profundidad:** cada pantalla entra con perspectiva, desenfoque breve y un barrido de luz; las tarjetas llegan desde distintas direcciones; títulos con tipografía dinámica; tarjetas del menú con giro 3D, brillo e inclinación al tocarlas.
+- **Cámara:** apertura cinematográfica (barras, iris, título «CÁMARA ACTIVA», acercamiento), rejilla, líneas luminosas, línea de escaneo, flash al capturar y análisis animado mientras procesa.
+- **Detección real, nunca simulada:** recuadros animados en la posición exacta que devuelve el modelo (`bx/by/bw/bh` en `vision.ts`), etiqueta con nombre y lado, y tarjeta 3D con nombre, posición, distancia, color y seguridad. En vivo y en búsqueda los recuadros siguen al objeto. Si la descripción viene del servidor de IA no se dibujan recuadros (no hay coordenadas).
+- **Botones vivos:** onda en el punto tocado, pulsación, iconos con microanimaciones, barra inferior con indicador deslizante, confirmación «¡Listo!» al completar acciones, cargas con puntos animados y barra con brillo.
+- **Voz más cálida:** «me alegra acompañarte», «estoy aquí contigo», «Un momento, estoy observando», «¡Muy bien!» al detectar, «No te preocupes, podemos intentarlo nuevamente».
+- **Rendimiento y accesibilidad:** animaciones de `transform`/`opacity` (gama media Android). Con «reducir movimiento» (Ajustes o sistema) se quitan profundidad, desenfoque, escaneo, partículas y destellos, y se conserva toda la información. En alto contraste se apagan las luces decorativas.
+
+## Novedades de la versión 1.2: tu asistente se llama **Sam**
+- **Sam reconoce objetos de verdad.** Con IA en el teléfono (TensorFlow.js: COCO-SSD + MobileNet) dice *qué* objetos hay, *dónde* (a tu izquierda, delante, a tu derecha), *a qué distancia aproximada* y de qué color. Si no está segura, lo dice. Con el servidor configurado (`/api/vision`) usa además IA visual para descripciones completas y lectura de etiquetas.
+- **Una sola orden, sin tocar nada.** La cámara se enciende sola al entrar en Leer, Objetos y Colores; basta decir «foto» o «qué hay». Desde cualquier pantalla: «¿qué tengo delante?» abre la cámara, hace la foto y describe.
+- **Modo en vivo:** «en vivo» → Sam avisa de lo que va apareciendo mientras mueves el teléfono (vibra si algo está muy cerca delante). «para» lo detiene.
+- **Buscar objetos:** «busca mi móvil», «¿dónde están mis llaves?» → Sam guía: «a tu derecha, cerca… gira un poco».
+- **Oye mejor:** pide hasta 5 interpretaciones al reconocedor y elige la que tiene sentido; rescata frases que Chrome dejaba a medias; ignora su propia voz si se cuela por el micrófono; corrige confusiones típicas («photo» → foto).
+- **Palabra de activación «Sam»:** cuando nadie habla, Sam se queda *en espera* escuchando solo su nombre (ya no hace falta tocar la pantalla para despertarla). «Sam», «Oye Sam» o «Sam, menú» la despiertan. «Duérmete» → en espera; «apaga el micrófono» → se apaga del todo.
+
 Aplicación móvil inteligente de asistencia, orientación y acompañamiento por voz para personas ciegas y con discapacidad visual. **Escucha, comprende, pregunta, explica, confirma y acompaña** — no es un simple lanzador de comandos.
 
 ## Qué incluye esta entrega
@@ -24,7 +44,7 @@ Aplicación móvil inteligente de asistencia, orientación y acompañamiento por
 | Módulo | Función real |
 |---|---|
 | **Leer textos** | Cámara/galería → **OCR real con Tesseract.js (spa+eng)** en el dispositivo → lectura en voz alta, pausa/continuar/repetir, velocidad, lectura por párrafos anterior/siguiente, edición y guardado en historial. Si la foto no es clara, lo dice y pide otra. |
-| **Reconocer objetos** | Cámara → análisis de imagen (colores por zonas, luz) con descripción hablada **sin inventar**: comunica incertidumbre y deja confirmar qué objeto cree el usuario. Integración IA visual documentada para el backend. |
+| **Reconocer objetos** | Cámara automática → **detección real con IA en el teléfono** (80 tipos de objetos con posición, distancia aproximada y color + clasificación de escena) → descripción hablada honesta. Modo **en vivo** y **búsqueda** de objetos («busca mi móvil»). IA visual opcional del servidor (`/api/vision`). |
 | **Colores** | Paleta dominante con nombres en español, porcentajes, zonas (izquierda/centro/derecha) y combinaciones; cada color se puede escuchar. |
 | **Mi espacio seguro** | Mapa del hogar: registrar habitaciones (nombre, tipo, referencias, muebles, entrada principal), conexiones entre ellas, **grafo visual + rutas habladas con búsqueda de caminos** (“llévame a la cocina”), “Ayúdame a salir” hasta la puerta principal, exploración con cámara, contactos de emergencia. Avisos de seguridad: nunca afirma que un camino está libre sin evidencia. |
 | **Orientación exterior** | GPS en vivo (`watchPosition`) con precisión, distancia a casa guardada, lugares cercanos (Maps), búsqueda de lugares, compartir ubicación, destinos guardados, “quiero regresar a casa” y “¿cuánto falta?”. Con límites honestos del GPS. |
@@ -53,7 +73,11 @@ cordova platform add android
 cordova build android          # APK en platforms/android/app/build/outputs/apk/debug/
 ```
 
-> **Honestidad técnica:** el reconocimiento automático de objetos por IA y la navegación visual en tiempo real requieren un servicio de visión en el backend o un modelo en el dispositivo (p. ej. ML Kit / ARCore cuando el teléfono lo soporta). Esta versión describe con fiabilidad colores, luz y zonas, pide confirmación al usuario y nunca simula precisión espacial. Ninguna función de esta app sustituye el bastón blanco, el perro guía ni la formación en orientación y movilidad.
+> **Honestidad técnica:** el reconocimiento en el teléfono conoce unos 80 tipos de objetos comunes (personas, muebles, vajilla, aparatos, vehículos…) y cientos de categorías de escena; objetos pequeños como llaves o gafas solo se detectan si ocupan buena parte de la imagen. Los modelos (~30 MB) se descargan la primera vez con internet y quedan guardados. Las distancias son aproximadas y Sam nunca afirma que un camino está libre.
+>
+> **Android y la escucha en espera:** el reconocedor de Android suele emitir un pitido corto cada vez que abre el micrófono. En modo espera eso puede oírse cada pocos segundos; si molesta, se puede silenciar el volumen de notificaciones del sistema o decir «apaga el micrófono».
+>
+> **IA visual del servidor (opcional):** en el backend `web-next/`, define `OPENAI_API_KEY` (o `AI_API_KEY`, con `AI_API_URL` para otro proveedor compatible) y opcionalmente `AI_VISION_MODEL`. Pon la URL del servidor en `apiBase` de `js/config.js`. Ninguna función de esta app sustituye el bastón blanco, el perro guía ni la formación en orientación y movilidad.
 
 ## Estructura de la carpeta
 ```
@@ -69,8 +93,9 @@ images/                 Poner aquí bienvenida.jpg (icono del manifiesto)
 web-next/               Proyecto fuente Next.js/TypeScript + backend PostgreSQL
   src/app/page.tsx      Interfaz y bucle de voz (menú hablado, órdenes de cada pantalla)
   src/lib/voice.ts      Voz nativa (Cordova) o Web Speech, sonido y vibración
-  src/lib/brain.ts      Cerebro conversacional, menú hablado, rutas del hogar, biblioteca
-  src/app/api/          Backend: chat (IA opcional), data, health
+  src/lib/brain.ts      Cerebro conversacional, menú hablado, palabra «Sam», rutas del hogar, biblioteca
+  src/lib/vision.ts     Reconocimiento de objetos (TensorFlow.js), modo en vivo y búsqueda
+  src/app/api/          Backend: chat y vision (IA opcional), data, health
   src/db/schema.ts      Esquema PostgreSQL
 herramientas/build-www.mjs   Regenera js/ y css/ desde web-next/ tras cambiar el código
 ```

@@ -3,13 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   speak, stopSpeaking, startListening, playSound, buzzKind, recognitionSupported, speechSupported, whenDeviceReady,
-  voicesReady, openExternal, shareText,
+  voicesReady, openExternal, shareText, isCordova,
   type VoiceSettings, type OrbState, type RecognitionHandle, type ListenErrorKind,
 } from "@/lib/voice";
 import {
   brainReply, menuPrompt, viewPrompt, routeToHome, exitRoute, findRoom, findPath, entryRoom, norm, parseNumber, isYes, isNo,
-  LEARNING, SUGGESTIONS, MENU, VIEW_NAMES, type ViewKey, type RoomLite, type PromptCtx,
+  LEARNING, SUGGESTIONS, MENU, VIEW_NAMES, stripWake, fixHeard, pickBest, isEcho, ASSISTANT,
+  type ViewKey, type RoomLite, type PromptCtx,
 } from "@/lib/brain";
+import { colorName, preloadVision, detectObjects, describeVision, findTarget, locate, serverDescribe, visionReady, type FindTarget, type Det } from "@/lib/vision";
 
 /* ============ Tipos ============ */
 interface Room { id: number; name: string; roomType: string; landmarks?: string | null; furniture?: string | null; isEntry?: number }
@@ -21,20 +23,25 @@ interface ChatMsg { role: "user" | "assistant"; text: string; time: string }
 interface FullSettings extends VoiceSettings { mode: string; contrast: string; textSize: number; reduceMotion: boolean; readButtons: boolean; voiceOnly: boolean }
 
 /* ---- Voz: contrato entre el bucle central y cada pantalla ---- */
-interface SayOpts { listen?: boolean; alert?: boolean; onDone?: () => void; onStart?: () => void; detectBlock?: boolean }
+interface SayOpts { listen?: boolean; alert?: boolean; onDone?: () => void; onStart?: () => void; detectBlock?: boolean; /** escuchar después sin tono (modo en vivo) */ quietListen?: boolean }
 type SayFn = (t: string, o?: SayOpts) => string;
 /** Cada pantalla registra qué hace con lo que dice el usuario. capture()=true: la siguiente frase es para ella (dictado, asistentes). */
-interface VoiceHandler { handle: (raw: string, t: string) => boolean | Promise<boolean>; capture?: () => boolean }
+interface VoiceHandler { handle: (raw: string, t: string) => boolean | Promise<boolean>; capture?: () => boolean; stop?: () => void; /** actividad en curso (en vivo): el silencio no cuenta */ busy?: () => boolean }
 type RegisterVoice = (h: VoiceHandler) => () => void;
 type AskFn = (question: string, onYes: () => void, onNo?: () => void) => void;
 type NeedTapFn = (label: string, run: () => void) => void;
-interface VoiceKit { say: SayFn; register: RegisterVoice; ask: AskFn; needTap: NeedTapFn }
+interface VoiceKit { say: SayFn; register: RegisterVoice; ask: AskFn; needTap: NeedTapFn; /** el usuario está hablando ahora mismo */ isHearing: () => boolean }
 
-function useVoiceCommands(register: RegisterVoice, handle: VoiceHandler["handle"], capture?: () => boolean) {
+function useVoiceCommands(register: RegisterVoice, handle: VoiceHandler["handle"], capture?: () => boolean, stop?: () => void, busy?: () => boolean) {
   const hRef = useRef(handle); hRef.current = handle;
   const cRef = useRef(capture); cRef.current = capture;
-  useEffect(() => register({ handle: (r, t) => hRef.current(r, t), capture: () => cRef.current?.() ?? false }), [register]);
+  const sRef = useRef(stop); sRef.current = stop;
+  const bRef = useRef(busy); bRef.current = busy;
+  useEffect(() => register({ handle: (r, t) => hRef.current(r, t), capture: () => cRef.current?.() ?? false, stop: () => sRef.current?.(), busy: () => bRef.current?.() ?? false }), [register]);
 }
+
+/** Orden que acompaña a un cambio de pantalla («qué tengo delante» → Objetos y foto directa). */
+let pendingViewCmd: string | null = null;
 
 const LANGS = ["es-ES", "es-MX", "es-PE", "es-US", "es-419", "en-US"];
 const navLang = typeof navigator !== "undefined" ? navigator.language : "es-ES";
@@ -68,22 +75,6 @@ const sayDigits = (phone: string) => phone.replace(/\D/g, "").split("").join(" "
 /** Termina una frase con un solo punto (evita «fuerte..» al encadenar texto). */
 const dot = (s: string) => `${s.trim().replace(/[.\s]+$/, "")}.`;
 
-function colorName(r: number, g: number, b: number): string {
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-  if (mx < 45) return "negro";
-  if (mx > 230 && mn > 210) return "blanco";
-  if (mx - mn < 22) return mx > 150 ? "gris claro" : "gris oscuro";
-  if (r > 170 && g < 110 && b < 110) return "rojo";
-  if (r > 200 && g > 120 && g < 190 && b < 110) return "naranja";
-  if (r > 200 && g > 190 && b < 140) return "amarillo";
-  if (g > 120 && r < 140 && b < 140) return "verde";
-  if (b > 130 && r < 130 && g > 120) return "turquesa";
-  if (b > 120 && r > 90 && r < 170 && g < 130) return "azul";
-  if (r > 120 && b > 120 && g < 130) return "morado o lila";
-  if (r > 160 && g > 90 && g < 160 && b > 90 && b < 160) return "rosa";
-  if (r > 110 && g > 60 && g < 120 && b < 90) return "marrón";
-  return "un tono intermedio";
-}
 function haversine(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
   const R = 6371000, d = (x: number) => (x * Math.PI) / 180;
   const h = Math.sin(d(b.lat - a.lat) / 2) ** 2 + Math.cos(d(a.lat)) * Math.cos(d(b.lat)) * Math.sin(d(b.lng - a.lng) / 2) ** 2;
@@ -110,43 +101,188 @@ function Logo({ size = 54, light = false }: { size?: number; light?: boolean }) 
   );
 }
 
-/* ============ Cámara reutilizable (controlable por voz) ============ */
-interface CamCtrl { start: () => Promise<boolean>; capture: () => boolean; stop: () => void; isOn: () => boolean }
+/* ============ Efectos visuales (solo interfaz: no tocan voz ni reconocimiento) ============ */
+const fx = (name: string, detail?: unknown) => { try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch { /* noop */ } };
+/** Movimiento reducido: ajuste de la app o preferencia del sistema. */
+const motionOff = () => typeof document !== "undefined" && (Boolean(document.querySelector(".reduce-motion")) || Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
 
-function CameraBox({ onCapture, activeLabel, ctrlRef }: { onCapture: (dataUrl: string) => void; activeLabel: string; ctrlRef?: React.MutableRefObject<CamCtrl | null> }) {
+/** Estallido de luz de Sam (reconoce algo / acción completada). Solo transform y opacity. */
+function samBurst(host: HTMLElement, size: number) {
+  if (motionOff() || !host.animate) return;
+  const mk = (cls: string, w: number) => {
+    const e = document.createElement("span"); e.className = cls; e.setAttribute("aria-hidden", "true");
+    Object.assign(e.style, { position: "absolute", left: "50%", top: "50%", width: `${w}px`, height: `${w}px`, marginLeft: `${-w / 2}px`, marginTop: `${-w / 2}px` });
+    host.appendChild(e); return e;
+  };
+  [0, 1].forEach((k) => {
+    const r = mk(`orb-burst ${k ? "b2" : ""}`, size);
+    r.animate([{ transform: "scale(.9)", opacity: 0.95 }, { transform: `scale(${1.45 + k * 0.3})`, opacity: 0 }], { duration: 760 + k * 220, delay: k * 90, easing: "cubic-bezier(.22,1,.36,1)", fill: "both" }).onfinish = () => r.remove();
+  });
+  const n = size > 60 ? 12 : 6;
+  for (let i = 0; i < n; i++) {
+    const sp = mk("orb-spark", size > 60 ? 10 : 5);
+    const a = (i / n) * Math.PI * 2, d = size * (0.62 + (i % 3) * 0.09);
+    sp.animate([{ transform: "translate3d(0,0,0) scale(.6)", opacity: 1 }, { transform: `translate3d(${Math.cos(a) * d}px, ${Math.sin(a) * d}px, 0) scale(0)`, opacity: 0 }], { duration: 820, delay: 60, easing: "cubic-bezier(.22,1,.36,1)", fill: "both" }).onfinish = () => sp.remove();
+  }
+}
+
+/** Sam reacciona a lo que pasa: late con cada palabra y celebra cuando reconoce algo. */
+function useSamReactions(host: React.RefObject<HTMLElement | null>, aura: React.RefObject<HTMLElement | null>, size: number, eq?: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    let last = 0;
+    /** Pulso sincronizado: cada palabra de Sam (te-voz-palabra) o cada fragmento que reconoce de la persona (te-oido). */
+    const onBeat = () => {
+      const el = aura.current; const now = Date.now();
+      if (!el || !el.animate || now - last < 110 || motionOff()) return;
+      last = now;
+      el.animate([{ transform: "scale(1)", opacity: 0.85 }, { transform: "scale(1.14)", opacity: 1 }, { transform: "scale(1)", opacity: 0.85 }], { duration: 300, easing: "ease-out" });
+      const q = eq?.current;
+      if (q?.animate) q.animate([{ transform: "scale(1)" }, { transform: `scale(${1.06 + Math.random() * 0.06})` }, { transform: "scale(1)" }], { duration: 260, easing: "ease-out" });
+    };
+    const onReact = () => { if (host.current) samBurst(host.current, size); };
+    window.addEventListener("te-voz-palabra", onBeat);
+    window.addEventListener("te-oido", onBeat);
+    window.addEventListener("te-sam-reaccion", onReact);
+    return () => { window.removeEventListener("te-voz-palabra", onBeat); window.removeEventListener("te-oido", onBeat); window.removeEventListener("te-sam-reaccion", onReact); };
+  }, [host, aura, size, eq]);
+}
+
+/** Tarjeta con la información real del objeto detectado (nombre, posición, distancia, color y seguridad). */
+function DetectCard({ d, live, below }: { d: Det; live?: boolean; below?: boolean }) {
+  const tags = [d.side === "delante" ? "Delante de ti" : `A tu ${d.side}`, capFirst(d.dist), d.color ? capFirst(d.color) : "", `${Math.round(d.score * 100)}%`].filter(Boolean);
+  return (
+    <div className={`det-card ${below ? "below" : ""}`} aria-hidden>
+      <span className="k">{live ? "EN VIVO · DETECTADO" : "¡MUY BIEN! HE DETECTADO"}</span>
+      <div><span className="n">{capFirst(d.name)}</span></div>
+      <div className="tags">{tags.map((t, i) => <span key={t} style={{ animationDelay: `${0.35 + i * 0.08}s` }}>{t}</span>)}</div>
+      <div className="conf"><i style={{ transform: `scaleX(${Math.max(0.05, Math.min(1, d.score))})` }} /></div>
+    </div>
+  );
+}
+
+/** Puntos de espera animados. */
+function Dots() { return <span className="te-dots" aria-hidden><i /><i /><i /></span>; }
+
+/** Coloca un recuadro normalizado (0–1) sobre una imagen mostrada con object-cover. */
+function coverBox(d: Det, natW: number, natH: number, aspect: number) {
+  if (d.bx == null || d.by == null || d.bw == null || d.bh == null) return null;
+  const ch = 1 / aspect; // contenedor de ancho 1
+  const k = Math.max(1 / natW, ch / natH);
+  const w = natW * k, h = natH * k, ox = (1 - w) / 2, oy = (ch - h) / 2;
+  const left = ox + d.bx * w, top = oy + d.by * h;
+  const l = Math.max(0, left), t = Math.max(0, top), r = Math.min(1, left + d.bw * w), b = Math.min(ch, top + d.bh * h);
+  if (r - l < 0.03 || (b - t) / ch < 0.03) return null;
+  return { left: `${l * 100}%`, top: `${(t / ch) * 100}%`, width: `${(r - l) * 100}%`, height: `${((b - t) / ch) * 100}%`, inside: t / ch < 0.1 };
+}
+
+/** Recuadros animados alrededor de los objetos que el reconocimiento encontró de verdad. */
+function DetLayer({ dets, natW, natH, aspect, found }: { dets: Det[]; natW: number; natH: number; aspect: number; found?: boolean }) {
+  if (!natW || !natH || !dets.length) return null;
+  return (
+    <div className="det-layer" aria-hidden>
+      {dets.slice(0, 6).map((d, i) => {
+        const b = coverBox(d, natW, natH, aspect);
+        if (!b) return null;
+        return (
+          <div key={`${d.label}-${i}`} className={`det-box ${b.inside ? "inside" : ""} ${d.dist === "muy cerca" ? "near" : ""}`}
+            style={{ left: b.left, top: b.top, width: b.width, height: b.height, animationDelay: `${i * 0.12}s` }}>
+            {found && <span className="found-burst" />}
+            <span className="det-label" style={{ animationDelay: `${0.15 + i * 0.12}s` }}>{capFirst(d.name)} · {d.side}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Foto capturada con efecto de análisis y, si los hay, los recuadros reales. */
+function ScanPhoto({ src, alt, scanning, label, dets, found }: { src: string; alt: string; scanning?: boolean; label?: string; dets?: Det[]; found?: boolean }) {
+  const [nat, setNat] = useState<[number, number]>([0, 0]);
+  return (
+    <>
+    <div className="cam-stage w-full rounded-[22px] mt-3 border-4 border-white/50 aspect-[16/9] bg-[#241739]">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={alt} onLoad={(e) => setNat([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} className="w-full h-full object-cover pop-in" />
+      {dets && !scanning && <DetLayer dets={dets} natW={nat[0]} natH={nat[1]} aspect={16 / 9} found={found} />}
+      {scanning && (
+        <div className="cam-analyze" aria-hidden>
+          <div className="cam-grid" /><div className="cam-scan" />
+          <span className="cam-pill">{label ?? "Analizando"}<Dots /></span>
+        </div>
+      )}
+    </div>
+    {/* En la foto, la tarjeta va debajo para no tapar los recuadros */}
+    {dets && !scanning && dets.length > 0 && <DetectCard key={dets[0].label} d={dets[0]} below />}
+    </>
+  );
+}
+
+/* ============ Cámara reutilizable (controlable por voz) ============ */
+interface CamCtrl {
+  start: () => Promise<boolean>; capture: () => boolean; stop: () => void; isOn: () => boolean;
+  /** Enciende si hace falta, espera a que la imagen se estabilice y devuelve la foto (sin tocar nada). */
+  snap: () => Promise<string | null>;
+  video: () => HTMLVideoElement | null;
+  /** Entrega una foto ya tomada a la pantalla (como si se hubiera capturado). */
+  deliver: (dataUrl: string) => void;
+}
+const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+function CameraBox({ onCapture, activeLabel, ctrlRef, autoStart, analyzing, analyzingLabel, dets, found }: {
+  onCapture: (dataUrl: string) => void; activeLabel: string; ctrlRef?: React.MutableRefObject<CamCtrl | null>; autoStart?: boolean;
+  /** Efecto de análisis mientras se procesa la imagen */ analyzing?: boolean; analyzingLabel?: string;
+  /** Objetos reales detectados en el vídeo (modo en vivo / búsqueda) */ dets?: Det[]; found?: boolean;
+}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [on, setOn] = useState(false);
+  const [flash, setFlash] = useState(0);
   const onRef = useRef(false);
   const [err, setErr] = useState("");
   const streamRef = useRef<MediaStream | null>(null);
+  const startingRef = useRef<Promise<boolean> | null>(null);
 
-  const start = async (): Promise<boolean> => {
+  const start = (): Promise<boolean> => {
     setErr("");
-    if (onRef.current) return true;
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
-      streamRef.current = s;
-      if (videoRef.current) { videoRef.current.srcObject = s; await videoRef.current.play().catch(() => {}); }
-      onRef.current = true; setOn(true);
-      return true;
-    } catch {
-      setErr("No pude activar la cámara. Revisa el permiso de cámara o sube una foto desde tu galería con el botón de abajo.");
-      onRef.current = false; setOn(false);
-      return false;
-    }
+    if (onRef.current) return Promise.resolve(true);
+    if (startingRef.current) return startingRef.current;
+    startingRef.current = (async () => {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false,
+        });
+        streamRef.current = s;
+        if (videoRef.current) { videoRef.current.srcObject = s; await videoRef.current.play().catch(() => {}); }
+        onRef.current = true; setOn(true);
+        return true;
+      } catch {
+        setErr("No pude activar la cámara. Revisa el permiso de cámara del teléfono.");
+        onRef.current = false; setOn(false);
+        return false;
+      } finally { startingRef.current = null; }
+    })();
+    return startingRef.current;
   };
   const stop = () => { streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null; onRef.current = false; setOn(false); };
   useEffect(() => () => { streamRef.current?.getTracks().forEach((t) => t.stop()); }, []);
+  useEffect(() => { if (autoStart) void start(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
-  const capture = (): boolean => {
-    const v = videoRef.current; if (!v || !v.videoWidth) return false;
+  const grab = (): string | null => {
+    const v = videoRef.current; if (!v || !v.videoWidth) return null;
     const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
     c.getContext("2d")?.drawImage(v, 0, 0);
     playSound("tap", defaultSettings);
-    onCapture(c.toDataURL("image/jpeg", 0.85));
-    return true;
+    setFlash((n) => n + 1);
+    return c.toDataURL("image/jpeg", 0.88);
   };
-  if (ctrlRef) ctrlRef.current = { start, capture, stop, isOn: () => onRef.current };
+  const capture = (): boolean => { const u = grab(); if (!u) return false; onCapture(u); return true; };
+  const snap = async (): Promise<string | null> => {
+    const fresh = !onRef.current;
+    if (!(await start())) return null;
+    for (let i = 0; i < 30 && !videoRef.current?.videoWidth; i++) await wait(100);
+    if (fresh) await wait(900); // enfoque y exposición automáticos
+    return grab();
+  };
+  if (ctrlRef) ctrlRef.current = { start, capture, stop, isOn: () => onRef.current, snap, video: () => (onRef.current ? videoRef.current : null), deliver: onCapture };
   const fromFile = (f: File | null) => {
     if (!f) return;
     const r = new FileReader();
@@ -155,14 +291,33 @@ function CameraBox({ onCapture, activeLabel, ctrlRef }: { onCapture: (dataUrl: s
   };
 
   return (
-    <div className="rounded-3xl overflow-hidden border-2 border-[#DCCCF5] bg-[#241739]">
-      <video ref={videoRef} playsInline muted aria-label="Vista de la cámara" className={`w-full aspect-[4/3] object-cover ${on ? "" : "hidden"}`} />
+    <div className="cam-reveal rounded-3xl overflow-hidden border-2 border-[#DCCCF5] bg-[#241739]">
+      <div className={`cam-stage ${on ? "" : "hidden"}`}>
+        <video ref={videoRef} playsInline muted aria-label="Vista de la cámara" className="w-full aspect-[4/3] object-cover block" />
+        {on && (
+          <>
+            <div className={`cam-hud ${dets?.length ? "live" : ""}`} aria-hidden>
+              <div className="cam-grid" />
+              <div className="cam-lines"><i /><i /><i /></div>
+              {!analyzing && <div className="cam-scan" />}
+              <span className="cam-corner tl" /><span className="cam-corner tr" /><span className="cam-corner bl" /><span className="cam-corner br" />
+            </div>
+            {dets && <DetLayer dets={dets} natW={videoRef.current?.videoWidth ?? 0} natH={videoRef.current?.videoHeight ?? 0} aspect={4 / 3} found={found} />}
+            {dets && dets.length > 0 && !analyzing && <DetectCard key={dets[0].label} d={dets[0]} live />}
+            {analyzing && <div className="cam-analyze" aria-hidden><div className="cam-scan" /><span className="cam-pill">{analyzingLabel ?? "Analizando"}<Dots /></span></div>}
+            {/* Secuencia de apertura: barras de cine, iris, anillo y título */}
+            <div className="cam-boot" aria-hidden /><span className="cam-boot-ring" aria-hidden />
+            <div className="cam-bars" aria-hidden /><span className="cam-title" aria-hidden>CÁMARA ACTIVA</span>
+            {flash > 0 && <div key={flash} className="cam-flash" aria-hidden />}
+          </>
+        )}
+      </div>
       {!on && (
         <div className="aspect-[4/3] grid place-items-center text-center px-6 text-[#DCCCF5]">
           <div>
-            <div className="text-5xl mb-2" aria-hidden>📷</div>
-            <p className="font-bold text-white">Cámara apagada</p>
-            <p className="text-sm mt-1">Di «cámara» para activarla y «foto» para capturar.</p>
+            <div className="cam-off-icon text-5xl mb-2" aria-hidden>{autoStart && !err ? <span className="cam-spin" /> : "📷"}</div>
+            <p className="font-bold text-white">{autoStart && !err ? "Encendiendo la cámara…" : "Cámara apagada"}</p>
+            <p className="text-sm mt-1">Di «foto» y Sam la enciende y captura sola.</p>
           </div>
         </div>
       )}
@@ -186,21 +341,24 @@ function CameraBox({ onCapture, activeLabel, ctrlRef }: { onCapture: (dataUrl: s
 }
 
 const CAM_ERROR = "No pude activar la cámara. Revisa que la app tenga permiso de cámara en los ajustes del teléfono.";
-/** Órdenes de cámara comunes a Leer, Objetos, Colores y Explorar. */
-async function cameraVoice(t: string, cam: CamCtrl | null, say: SayFn, readyMsg: string, strict = false): Promise<boolean> {
+/** Órdenes de cámara comunes a Leer, Objetos, Colores y Explorar.
+    «foto» basta: si la cámara está apagada, Sam la enciende, espera a que enfoque y captura sola. */
+async function cameraVoice(t: string, cam: CamCtrl | null, say: SayFn, readyMsg: string, strict = false, onPhoto?: (u: string) => void): Promise<boolean> {
   if (!cam) return false;
-  if (/\b(apaga|apagar|cierra|cerrar|desactiva)\b.*\bcamara\b/.test(t)) { cam.stop(); say("Cámara apagada. Di cámara para volver a activarla."); return true; }
-  const wantsPhoto = strict ? /\b(foto|fotografia|captura|capturar)\b/.test(t) : /\b(foto|fotografia|captura|capturar|toma|tomala|saca|dispara|listo|lista|ya|analiza|analizar)\b/.test(t);
+  if (/\b(apaga|apagar|cierra|cerrar|desactiva)\b.*\bcamara\b/.test(t)) { cam.stop(); say("Cámara apagada. Di foto cuando la necesites y la enciendo sola."); return true; }
+  const wantsPhoto = strict ? /\b(foto|fotografia|captura|capturar)\b/.test(t) : /\b(foto|fotografia|captura|capturar|toma|tomala|saca|dispara|listo|lista|ya|analiza|analizar|mira|ahora)\b/.test(t);
   // strict: solo órdenes explícitas (en pantallas donde «sí» o «listo» significan otra cosa)
   const wantsCam = strict ? /\b(camara|explorar|explora)\b/.test(t) : /\b(camara|activa|activar|abre|abrir|enciende|empezar|empieza|comenzar|comienza|si|vale|dale|ok|empecemos)\b/.test(t);
   if (!wantsPhoto && !wantsCam) return false;
+  if (wantsPhoto) {
+    const u = await cam.snap();
+    if (!u) { say(CAM_ERROR, { alert: true }); return true; }
+    if (onPhoto) onPhoto(u); else cam.deliver(u);
+    return true;
+  }
   if (!cam.isOn()) {
     const ok = await cam.start();
     say(ok ? `Cámara activada. ${readyMsg}` : CAM_ERROR, ok ? undefined : { alert: true });
-    return true;
-  }
-  if (wantsPhoto) {
-    if (!cam.capture()) say("La cámara todavía se está preparando. Espera un segundo y di foto otra vez.");
     return true;
   }
   say(`La cámara ya está activada. ${readyMsg}`);
@@ -253,8 +411,9 @@ function analyzeImage(dataUrl: string): Promise<{ palette: { name: string; hex: 
    y escucha. Lo que el usuario dice pasa por: confirmaciones pendientes →
    dictados de la pantalla → órdenes globales (menú, opciones, repite…) →
    órdenes de la pantalla actual → cerebro conversacional. */
-type Session = "boot" | "needTap" | "active" | "sleep";
-const SILENCE_LIMIT = 6; // escuchas sin respuesta antes de quedar en reposo
+/** standby: Sam escucha en silencio y solo despierta al oír su nombre. sleep: micrófono apagado (un toque lo despierta). */
+type Session = "boot" | "needTap" | "active" | "standby" | "sleep";
+const SILENCE_LIMIT = 6; // escuchas sin respuesta antes de quedar en espera
 
 export default function HomePage() {
   const [view, setView] = useState<ViewKey>("home");
@@ -386,7 +545,8 @@ export default function HomePage() {
       setOrb("idle");
       opts?.onDone?.();
       if (wantListen && sessionRef.current === "active") {
-        setTimeout(() => { if (id === sayIdRef.current && sessionRef.current === "active") listenRef.current(); }, 300);
+        // Android termina de sonar un poco después de avisar: esperamos para no escucharnos a nosotros mismos
+        setTimeout(() => { if (id === sayIdRef.current && sessionRef.current === "active") listenRef.current(opts?.quietListen ? { quiet: true } : undefined); }, isCordova() ? 550 : 350);
       }
     };
     const ok = speak(text, s, {
@@ -429,7 +589,8 @@ export default function HomePage() {
     return () => { if (viewVoiceRef.current === h) viewVoiceRef.current = null; };
   }, []);
 
-  const kit = useMemo<VoiceKit>(() => ({ say, register: registerVoice, ask, needTap }), [say, registerVoice, ask, needTap]);
+  const hearingRef = useRef("");
+  const kit = useMemo<VoiceKit>(() => ({ say, register: registerVoice, ask, needTap, isHearing: () => Boolean(hearingRef.current) }), [say, registerVoice, ask, needTap]);
 
   /* ---------- Sin respuesta del usuario ---------- */
   const handleNoInput = useCallback((kind: ListenErrorKind | "", msg: string) => {
@@ -441,15 +602,14 @@ export default function HomePage() {
       return;
     }
     if (kind === "network") {
-      say(`${msg} Revisa tu conexión. Toca la pantalla cuando quieras intentarlo de nuevo.`, { listen: false });
-      setSession("sleep");
+      say(`${msg} Revisa tu conexión. Me quedo en espera y lo vuelvo a intentar sola; cuando vuelva, di Sam.`, { listen: false, onDone: () => standbyRef.current() });
       return;
     }
+    if (viewVoiceRef.current?.busy?.()) { setTimeout(() => listenRef.current({ quiet: true }), 200); return; }
     silenceRef.current++;
     const n = silenceRef.current;
     if (n >= SILENCE_LIMIT) {
-      say("Me quedo en reposo para no gastar batería. Toca la pantalla en cualquier lugar para volver a hablar conmigo.", { listen: false });
-      setSession("sleep");
+      say(`Me quedo en espera. Cuando me necesites, solo di: ${ASSISTANT}.`, { listen: false, onDone: () => standbyRef.current() });
       return;
     }
     if (n === 1 || n === 3) {
@@ -476,13 +636,19 @@ export default function HomePage() {
     }
     setOrb("listening"); setInterim("");
     if (!o?.quiet) { playSound("listen", s); buzzKind.listen(s); }
-    setStatusMsg("Te escucho…");
+    setStatusMsg(`${ASSISTANT} te escucha…`);
     recRef.current = startListening({
       lang: s.lang, continuous: false,
-      onResult: (text, isFinal) => {
+      onResult: (heard, isFinal, alts) => {
         if (id !== listenIdRef.current) return;
-        setInterim(text);
+        setInterim(heard); hearingRef.current = isFinal ? "" : heard;
+        fx("te-oido");
         if (isFinal && !got) {
+          // Varias interpretaciones: en dictados vale la primera; en órdenes, la que Sam entiende
+          const capturing = Boolean(viewVoiceRef.current?.capture?.());
+          const text = !capturing && alts?.length ? pickBest(alts) : heard;
+          // Eco: el micrófono captó la propia voz de Sam
+          if (isEcho(text, lastAssistantRef.current)) { got = true; setTimeout(() => listenRef.current({ quiet: true }), 200); return; }
           got = true;
           silenceRef.current = 0;
           setLastHeard(text);
@@ -491,6 +657,7 @@ export default function HomePage() {
       },
       onError: (m, kind) => { if (id !== listenIdRef.current) return; errKind = kind ?? "other"; errMsg = m; },
       onEnd: () => {
+        hearingRef.current = "";
         if (id !== listenIdRef.current) return;
         recRef.current = null;
         setInterim("");
@@ -502,8 +669,49 @@ export default function HomePage() {
   }, [handleNoInput, say, setSession, stopRecognition]);
   listenRef.current = listen;
 
+  /* ---------- En espera: escucha sin tono y solo despierta con «Sam» ---------- */
+  const standbyRef = useRef<() => void>(() => {});
+  const standbyLoop = useCallback(() => {
+    if (sessionRef.current !== "standby" || document.hidden) return;
+    if (!recognitionSupported()) { setSession("sleep"); return; }
+    stopRecognition();
+    const id = ++listenIdRef.current;
+    let woke = false;
+    let errKind: ListenErrorKind | "" = "";
+    setOrb("idle");
+    setStatusMsg(`En espera. Di «${ASSISTANT}» para despertarme.`);
+    recRef.current = startListening({
+      lang: settingsRef.current.lang, continuous: false,
+      onResult: (heard, isFinal, alts) => {
+        if (id !== listenIdRef.current || !isFinal || woke) return;
+        const all = [heard, ...(alts ?? [])];
+        const hit = all.map((a) => stripWake(fixHeard(a))).find((w) => w.woke);
+        if (!hit) return;
+        woke = true;
+        silenceRef.current = 0;
+        setSession("active");
+        playSound("confirm", settingsRef.current); buzzKind.confirm(settingsRef.current);
+        if (hit.rest) { setLastHeard(hit.rest); processUserTextRef.current(hit.rest); }
+        else say("Dime, te escucho.");
+      },
+      onError: (_m, kind) => { if (id === listenIdRef.current) errKind = kind ?? "other"; },
+      onEnd: () => {
+        if (id !== listenIdRef.current || woke) return;
+        recRef.current = null;
+        if (errKind === "denied") { setTapText("Toca la pantalla para permitir el micrófono."); setSession("needTap"); return; }
+        // sin conexión: reintenta más despacio para no gastar batería
+        setTimeout(() => standbyRef.current(), errKind === "network" ? 8000 : errKind === "other" ? 1500 : 250);
+      },
+    });
+  }, [say, setSession, stopRecognition]);
+  standbyRef.current = () => {
+    if (sessionRef.current === "sleep" || sessionRef.current === "boot") return;
+    if (sessionRef.current !== "standby") setSession("standby");
+    standbyLoop();
+  };
+
   /* ---------- Navegar por voz ---------- */
-  const go = useCallback((v: ViewKey, text?: string) => {
+  const go = useCallback((v: ViewKey, text?: string, o?: { listen?: boolean }) => {
     stopAll();
     confirmRef.current = null;
     viewRef.current = v;
@@ -512,7 +720,7 @@ export default function HomePage() {
     playSound("open", s); buzzKind.confirm(s);
     window.scrollTo({ top: 0, behavior: "smooth" });
     // la pantalla nueva se monta y registra sus órdenes antes de escuchar
-    setTimeout(() => say(text ?? viewPrompt(v, promptCtx())), 180);
+    setTimeout(() => say(text ?? viewPrompt(v, promptCtx()), o), 180);
   }, [promptCtx, say, stopAll]);
 
   const welcome = useCallback(() => {
@@ -536,17 +744,23 @@ export default function HomePage() {
 
   /* ---------- Procesar lo que dice el usuario ---------- */
   const processUserText = useCallback(async (rawText: string) => {
-    const text = rawText.trim();
+    const capturing = Boolean(viewVoiceRef.current?.capture?.());
+    // «Sam, lee esto» → «lee esto» (en dictados no se toca nada)
+    let text = rawText.trim();
+    if (!capturing) {
+      const w = stripWake(fixHeard(text));
+      if (w.woke && !w.rest) { say("Dime."); return; }
+      text = w.rest || text;
+    }
     const t = norm(text);
     const s = settingsRef.current;
     if (!t) { listenRef.current({ quiet: true }); return; }
     const cur = viewRef.current;
-    const capturing = Boolean(viewVoiceRef.current?.capture?.());
 
     // 1. Silencio inmediato
     // «para» solo cuenta sola: «para María» es el destinatario de un mensaje
     const stopWords = capturing ? /^(detente|silencio|callate|basta)$/ : /^(detente|silencio|callate|calla|basta|stop|para|parate|para ya|espera|espera un momento|deja de hablar|para de hablar)$|^(detente|silencio|callate|basta)\b/;
-    if (stopWords.test(t)) { stopSpeaking(); confirmRef.current = null; say("De acuerdo. Te escucho."); return; }
+    if (stopWords.test(t)) { stopSpeaking(); confirmRef.current = null; viewVoiceRef.current?.stop?.(); say("De acuerdo. Te escucho."); return; }
 
     // 2. Pregunta de sí o no pendiente
     if (confirmRef.current) {
@@ -564,8 +778,12 @@ export default function HomePage() {
     if (/\b(repite|repitelo|repetir|otra vez|no entendi|que dijiste|como dijiste)\b/.test(t) && lastAssistantRef.current) { say(lastAssistantRef.current); return; }
     if (/\bmenu\b|^(inicio|volver|atras|regresar|volver atras|ir al inicio|pantalla principal)$/.test(t)) { go("home", viewPrompt("home", promptCtx())); return; }
     if (/\b(opciones|que puedo hacer|que puedo decir|que hago|ayuda|instrucciones|comandos)\b/.test(t)) { say(viewPrompt(cur, { ...promptCtx(), mode: "guiado" })); return; }
-    if (/\b(duermete|descansa|deja de escuchar|no me escuches|modo reposo|reposo|pausa la escucha|apagate)\b/.test(t)) {
-      say("Me quedo en reposo. Toca la pantalla en cualquier lugar para volver a hablar conmigo.", { listen: false }); setSession("sleep"); return;
+    if (/\b(apaga|desactiva|cierra)\b.*\bmicrofono\b|deja de escuchar del todo|no me escuches nada/.test(t)) {
+      say("Apago el micrófono. Para volver a hablar conmigo, toca la pantalla en cualquier lugar.", { listen: false }); setSession("sleep"); return;
+    }
+    if (/\b(duermete|descansa|deja de escuchar|no me escuches|modo reposo|reposo|en espera|modo espera|pausa la escucha|apagate|hasta luego sam)\b/.test(t) && !capturing) {
+      viewVoiceRef.current?.stop?.();
+      say(`Me quedo en espera. Cuando me necesites, solo di: ${ASSISTANT}.`, { listen: false, onDone: () => standbyRef.current() }); return;
     }
     if (/\b(emergencia|auxilio|socorro|sos)\b/.test(t) && !/\bcontacto/.test(t)) { sos(); return; }
     if (/\b(cierra|cerrar|salir de)\b.*\b(app|aplicacion)\b/.test(t)) {
@@ -644,7 +862,9 @@ export default function HomePage() {
 
     setChats((c) => [...c, { role: "assistant", text: reply.text, time: nowTime() }]);
     void apiPost({ action: "addChat", role: "assistant", content: reply.text });
-    if (reply.action?.view && reply.action.view !== cur) { go(reply.action.view, reply.text); return; }
+    if (reply.action?.cmd) pendingViewCmd = reply.action.cmd;
+    if (reply.action?.view && reply.action.view !== cur) { go(reply.action.view, reply.text, reply.action.cmd ? { listen: false } : undefined); return; }
+    if (reply.action?.cmd && viewVoiceRef.current) { const cmd = pendingViewCmd; pendingViewCmd = null; await viewVoiceRef.current.handle(cmd!, cmd!); return; }
     say(reply.text, { alert: reply.mood === "alert" });
   }, [apiPost, chats, conns, currentRoom, go, history.length, promptCtx, rooms, say, setSession, sos, updateSettings, userName]);
   processUserTextRef.current = (txt: string) => { void processUserText(txt); };
@@ -694,6 +914,7 @@ export default function HomePage() {
   useEffect(() => {
     const onVis = () => {
       if (document.hidden) { sayIdRef.current++; stopSpeaking(); stopRecognition(); setOrb("idle"); return; }
+      if (sessionRef.current === "standby") { setTimeout(() => standbyRef.current(), 400); return; }
       if (sessionRef.current === "active") {
         silenceRef.current = 0;
         setTimeout(() => say(`Aquí estoy. Estás en ${VIEW_NAMES[viewRef.current]}. ¿Qué quieres hacer? Di opciones si necesitas ayuda.`), 500);
@@ -721,6 +942,28 @@ export default function HomePage() {
     else { silenceRef.current = 0; setSession("active"); listen(); }
   };
 
+  /* Respuesta visual inmediata a cada toque: onda en el punto tocado e inclinación 3D en las tarjetas */
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest?.("button, .chip, label.tap") as HTMLElement | null;
+      if (!el || el.classList.contains("orb-core") || el.classList.contains("no-press") || (el as HTMLButtonElement).disabled) return;
+      const r = el.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      el.style.setProperty("--mx", `${(x / r.width) * 100}%`); el.style.setProperty("--my", `${(y / r.height) * 100}%`);
+      if (el.classList.contains("tilt")) {
+        el.style.setProperty("--ry", `${(x / r.width - 0.5) * 12}deg`); el.style.setProperty("--rx", `${(0.5 - y / r.height) * 12}deg`);
+      }
+      if (motionOff()) return;
+      const host = document.createElement("span"); host.className = "fx-ripple"; host.setAttribute("aria-hidden", "true");
+      const dot = document.createElement("i"); const d = Math.max(r.width, r.height) * 2.2;
+      dot.style.setProperty("--d", `${d}px`); dot.style.setProperty("--x", `${x}px`); dot.style.setProperty("--y", `${y}px`);
+      host.appendChild(dot); el.appendChild(host);
+      window.setTimeout(() => host.remove(), 650);
+    };
+    document.addEventListener("pointerdown", onDown, { passive: true });
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, []);
+
   const particles = useMemo(() => Array.from({ length: 16 }, (_, i) => ({
     left: `${(i * 61) % 100}%`, size: 4 + ((i * 37) % 10), dur: 18 + ((i * 13) % 22), delay: -(i * 3.7),
   })), []);
@@ -734,6 +977,7 @@ export default function HomePage() {
     <div className={`${contrastClass} ${fsClass} ${settings.reduceMotion ? "reduce-motion" : ""} min-h-screen relative`}>
       <a href="#contenido" className="skip-link">Saltar al contenido principal</a>
       <div className="te-bg" aria-hidden>
+        <span className="aurora a1" /><span className="aurora a2" />
         {particles.map((p, i) => (
           <span key={i} className="particle" style={{ left: p.left, bottom: "-20px", width: p.size, height: p.size, animationDuration: `${p.dur}s`, animationDelay: `${p.delay}s` }} />
         ))}
@@ -745,6 +989,8 @@ export default function HomePage() {
             userName={userName} clock={clock} orb={orb} settings={settings}
             onSettings={() => go("settings")} onHome={() => go("home")} onStop={stopAll} dbOnline={dbOnline} onSOS={sos}
           />
+          {/* Cada pantalla entra con una transición suave y sus tarjetas aparecen escalonadas */}
+          <div key={view} className="view-stage flex-1 flex flex-col">
           {view === "home" && (
             <HomeDashboard
               userName={userName} clock={clock} orb={orb} interim={interim} lastHeard={lastHeard} statusMsg={statusMsg}
@@ -801,21 +1047,21 @@ export default function HomePage() {
               contacts={contacts} setContacts={setContacts} apiPost={apiPost} listen={() => { silenceRef.current = 0; listen(); }} />
           )}
           {view === "help" && <HelpView settings={settings} onGo={(v) => go(v)} />}
+          </div>
         </main>
       </div>
 
       {/* Barra inferior de navegación (para quien acompaña y mira la pantalla) */}
       <nav aria-label="Navegación principal" className="fixed bottom-0 inset-x-0 z-40">
         <div className="mx-auto max-w-[560px] px-3 pb-3">
-          <div className="glass rounded-[26px] px-2 py-2 flex justify-around shadow-2xl" role="list">
-            {([
-              ["home", "⌂", "Inicio"], ["chat", "💬", "Conversar"], ["read", "📄", "Leer"],
-              ["home-space", "🏠", "Mi casa"], ["navigate", "🧭", "Calle"], ["settings", "⚙️", "Ajustes"],
-            ] as [ViewKey, string, string][]).map(([v, icon, label]) => (
+          <div className="glass rounded-[26px] p-2 relative grid grid-cols-6 shadow-2xl" role="list">
+            {/* Indicador que se desliza hasta la sección activa */}
+            <span className="nav-pill" aria-hidden style={{ width: "calc((100% - 16px) / 6)", transform: `translateX(${Math.max(0, NAV_ITEMS.findIndex(([v]) => v === view)) * 100}%)`, opacity: NAV_ITEMS.some(([v]) => v === view) ? 1 : 0 }} />
+            {NAV_ITEMS.map(([v, icon, label]) => (
               <button key={v} type="button" onClick={() => go(v)} aria-label={`Ir a ${label}`} aria-current={view === v ? "page" : undefined}
-                className={`tap flex flex-col items-center justify-center px-2 rounded-2xl min-w-[52px] ${view === v ? "bg-[#49336D] text-white shadow-lg" : "text-[#49336D]"}`}>
-                <span className="text-xl leading-none" aria-hidden>{icon}</span>
-                <span className="text-[11px] font-extrabold mt-0.5">{label}</span>
+                className={`nav-item tap relative z-[1] flex flex-col items-center justify-center px-1 rounded-2xl min-w-0 ${view === v ? "text-white" : "text-[#49336D]"}`}>
+                <span className="nav-ico text-xl leading-none" aria-hidden>{icon}</span>
+                <span className="text-[11px] font-extrabold mt-0.5 whitespace-nowrap">{label}</span>
               </button>
             ))}
           </div>
@@ -823,21 +1069,65 @@ export default function HomePage() {
       </nav>
 
       {/* Pantalla completa táctil: solo aparece si el navegador exige un toque o la app está en reposo */}
-      {(session === "needTap" || session === "sleep" || session === "boot") && (
+      {(session === "needTap" || session === "sleep" || session === "boot" || session === "standby") && (
         <button type="button" onClick={session === "boot" ? undefined : onTapAnywhere}
-          className="fixed inset-0 z-[100] w-full h-full flex flex-col items-center justify-center text-center px-8 bg-[#2b1d44]/90 backdrop-blur-sm text-white"
-          aria-label={session === "boot" ? "Preparando la voz" : session === "sleep" ? "En reposo. Toca en cualquier lugar para volver a hablar con TE ESCUCHO" : tapText || "Toca en cualquier lugar para empezar"}>
-          <Logo size={110} light />
-          <span className="text-3xl font-black mt-5 tracking-wide">TE ESCUCHO</span>
-          <span className="text-xl font-bold mt-3 text-[#BCE9E4] max-w-sm leading-snug">
-            {session === "boot" ? "Preparando la voz…" : session === "sleep" ? "En reposo. Toca en cualquier lugar para volver a hablar conmigo." : tapText || "Toca en cualquier lugar para empezar."}
+          className="no-press fade-in fixed inset-0 z-[100] w-full h-full flex flex-col items-center justify-center text-center px-8 bg-[#2b1d44]/90 backdrop-blur-sm text-white"
+          aria-label={session === "boot" ? "Preparando la voz" : session === "standby" ? `En espera. Di ${ASSISTANT} para despertarme, o toca la pantalla` : session === "sleep" ? `Micrófono apagado. Toca en cualquier lugar para volver a hablar con ${ASSISTANT}` : tapText || "Toca en cualquier lugar para empezar"}>
+          <span className="logo-breathe pop-in"><Logo size={110} light /></span>
+          <span className="text-5xl font-black mt-5 tracking-wide">{ASSISTANT}</span>
+          <span className="text-sm font-extrabold mt-1 tracking-[.3em] text-[#DCCCF5]">TE ESCUCHO</span>
+          <span className="text-xl font-bold mt-4 text-[#BCE9E4] max-w-sm leading-snug">
+            {session === "boot" ? "Preparando la voz…" : session === "standby" ? `En espera. Di «${ASSISTANT}» y vuelvo.` : session === "sleep" ? "Micrófono apagado. Toca en cualquier lugar para volver a hablar conmigo." : tapText || "Toca en cualquier lugar para empezar."}
           </span>
-          {session !== "boot" && <span className="mt-8 text-6xl animate-pulse" aria-hidden>👆</span>}
+          {session === "standby" && <span className="standby-ripple mt-8 text-6xl" aria-hidden><i /><i /><i /><span className="logo-breathe">🎙️</span></span>}
+          {(session === "sleep" || session === "needTap") && <span className="standby-ripple mt-8 text-6xl" aria-hidden><i /><i /><span className="animate-pulse">👆</span></span>}
         </button>
       )}
+      <div key={`wipe-${view}`} className="view-wipe" aria-hidden />
+      <FxToast view={view} />
       {/* Sin aria-live: la app ya lo dice en voz alta; con TalkBack se oiría dos veces */}
     </div>
   );
+}
+
+const NAV_ITEMS: [ViewKey, string, string][] = [
+  ["home", "⌂", "Inicio"], ["chat", "💬", "Conversar"], ["read", "📄", "Leer"],
+  ["home-space", "🏠", "Mi casa"], ["navigate", "🧭", "Calle"], ["settings", "⚙️", "Ajustes"],
+];
+
+/** Confirmación visual breve cuando una acción se completa (acompaña al sonido de éxito). */
+function FxToast({ view }: { view: ViewKey }) {
+  const [k, setK] = useState(0);
+  const viewRef = useRef(view); viewRef.current = view;
+  useEffect(() => {
+    let timer = 0;
+    const on = (e: Event) => {
+      // En Objetos la confirmación ya se ve en los recuadros de la cámara
+      if ((e as CustomEvent).detail !== "success" || viewRef.current === "objects") return;
+      setK((n) => n + 1); window.clearTimeout(timer); timer = window.setTimeout(() => setK(0), 1900);
+    };
+    window.addEventListener("te-sonido", on);
+    return () => { window.removeEventListener("te-sonido", on); window.clearTimeout(timer); };
+  }, []);
+  if (!k) return null;
+  return (
+    <div key={k} className="fx-toast" aria-hidden>
+      <span className="chk"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
+      ¡Listo!
+    </div>
+  );
+}
+
+/** Sam en pequeño, en la cabecera de todas las pantallas: refleja su estado y celebra con la persona. */
+function SamMini({ state }: { state: OrbState }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const burst = () => { if (ref.current) samBurst(ref.current, 22); };
+    const onSound = (e: Event) => { if ((e as CustomEvent).detail === "success") burst(); };
+    window.addEventListener("te-sam-reaccion", burst); window.addEventListener("te-sonido", onSound);
+    return () => { window.removeEventListener("te-sam-reaccion", burst); window.removeEventListener("te-sonido", onSound); };
+  }, []);
+  return <span ref={ref} className={`sam-mini m-${state}`} aria-hidden><s /><b /></span>;
 }
 
 /* ============ Cabecera ============ */
@@ -852,7 +1142,7 @@ function AppHeader({ userName, clock, orb, settings, onSettings, onHome, onStop,
         <Logo size={44} />
         <span className="text-left leading-tight">
           <span className="block font-black tracking-wide text-[#49336D] text-lg">TE ESCUCHO</span>
-          <span className="block text-xs font-bold text-[#7655A6]">Tu mundo, sin límites</span>
+          <span className="block text-xs font-bold text-[#7655A6]">con {ASSISTANT}</span>
         </span>
       </button>
       <div className="ml-auto flex items-center gap-2">
@@ -860,7 +1150,7 @@ function AppHeader({ userName, clock, orb, settings, onSettings, onHome, onStop,
           <span className="block font-extrabold text-[#49336D]">{userName ? `Hola, ${userName.split(" ")[0]}` : "Hola"}</span>
           <span className="block text-xs text-[#7655A6] font-bold">{clock} · {stateLabel}</span>
         </span>
-        <span className={`w-3.5 h-3.5 rounded-full ${orb === "listening" ? "bg-[#55BDB2]" : orb === "speaking" ? "bg-[#7655A6]" : orb === "alert" ? "bg-orange-500" : orb === "thinking" ? "bg-[#DCCCF5] animate-pulse" : "bg-[#BCE9E4]"}`} aria-hidden />
+        <SamMini state={orb} />
         {orb === "speaking" && (
           <button type="button" onClick={onStop} className="chip tap px-3 bg-[#49336D] text-white text-sm" aria-label="Detener la voz del asistente">⏹ Detener</button>
         )}
@@ -873,32 +1163,69 @@ function AppHeader({ userName, clock, orb, settings, onSettings, onHome, onStop,
 }
 
 /* ============ Orbe del asistente ============ */
+const EQ_BARS = Array.from({ length: 28 }, (_, k) => k);
+
 function Orb({ state, level, onClick, size = 190 }: { state: OrbState; level: number; onClick: () => void; size?: number }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const auraRef = useRef<HTMLSpanElement>(null);
+  const eqRef = useRef<HTMLSpanElement>(null);
+  useSamReactions(wrapRef, auraRef, size, eqRef);
   const scale = state === "listening" ? 1 + level * 0.22 : state === "speaking" ? 1.06 : 1;
-  const label = state === "listening" ? "Te escucho. Pulsa para detener la escucha" : state === "speaking" ? "Estoy hablando. Pulsa para interrumpirme" : state === "thinking" ? "Estoy pensando tu respuesta" : "Hablar con TE ESCUCHO. Pulsa y háblame";
+  const label = state === "listening" ? "Te escucho. Pulsa para detener la escucha" : state === "speaking" ? "Estoy hablando. Pulsa para interrumpirme" : state === "thinking" ? "Estoy pensando tu respuesta" : `Hablar con ${ASSISTANT}. Pulsa y háblame`;
+  const coreState = state === "idle" ? "orb-idle" : state === "thinking" ? "orb-thinking" : state === "alert" ? "orb-alert" : state === "listening" ? "orb-listening" : "orb-speaking";
+  const eqR = size / 2 + 20;
   return (
-    <div className="orb-wrap" style={{ width: size + 90, height: size + 90 }} aria-hidden={false}>
-      {[0, 1, 2].map((i) => (
-        <span key={i} className={`orb-ring ${state === "listening" || state === "speaking" ? "ring-pulse" : ""}`}
-          style={{ width: size, height: size, animationDelay: `${i * 0.55}s`, opacity: state === "idle" ? 0.25 : undefined }} />
-      ))}
-      <button type="button" onClick={onClick} aria-label={label}
-        className={`orb-core ${state === "idle" ? "orb-idle" : ""} ${state === "thinking" ? "orb-thinking" : ""} ${state === "alert" ? "orb-alert" : ""}`}
-        style={{ width: size, height: size, transform: `scale(${scale})` }}>
-        <span className="flex flex-col items-center justify-center gap-1 px-4">
-          <span className="text-5xl" aria-hidden>🎙️</span>
-          <span className="font-black text-lg leading-tight drop-shadow">
-            {state === "listening" ? "Te escucho…" : state === "speaking" ? "Hablando" : state === "thinking" ? "Pensando…" : state === "alert" ? "Atención" : "Háblame"}
-          </span>
-          {state === "listening" && (
-            <span className="flex items-end gap-1 h-6" aria-hidden>
-              {[0.5, 0.9, 0.65, 1, 0.7].map((d, i) => (
-                <span key={i} className="eq-bar" style={{ height: `${10 + level * 22 * d + 6}px`, animationDelay: `${i * 0.12}s` }} />
-              ))}
-            </span>
-          )}
+    <div ref={wrapRef} className={`orb-wrap orb-s-${state}`} style={{ width: size + 90, height: size + 90 }} aria-hidden={false}>
+      {/* Halo de luz: respira en reposo, late con cada palabra (de Sam o de la persona) */}
+      <span ref={auraRef} className="orb-aura" style={{ width: size + 80, height: size + 80 }} aria-hidden />
+      {/* Sam flota en 3D: gira despacio, se acerca y se aleja */}
+      <div className="orb-float absolute inset-0 grid place-items-center">
+        {[0, 1, 2].map((i) => (
+          <span key={i} className={`orb-ring ${state === "listening" || state === "speaking" ? "ring-pulse" : ""}`}
+            style={{ width: size, height: size, animationDelay: `${i * 0.55}s`, opacity: state === "idle" ? 0.25 : undefined }} />
+        ))}
+        {/* Ecualizador circular (escucha y habla) */}
+        <span ref={eqRef} className="orb-eq" style={{ width: eqR * 2, height: eqR * 2 }} aria-hidden>
+          {EQ_BARS.map((k) => (
+            <i key={k} style={{ transform: `rotate(${k * (360 / EQ_BARS.length)}deg) translateY(${-eqR}px)` }}>
+              <b style={{ animationDelay: `${-((k * 7) % 10) / 10}s`, animationDuration: `${0.7 + ((k * 3) % 5) / 10}s` }} />
+            </i>
+          ))}
         </span>
-      </button>
+        {/* Anillos tridimensionales: pasan por delante y por detrás de Sam */}
+        <span className="ring3d r1" style={{ width: size + 58, height: size + 58 }} aria-hidden><span /></span>
+        <span className="ring3d r2" style={{ width: size + 30, height: size + 30 }} aria-hidden><span /></span>
+        {/* Órbita: una chispa lenta en reposo, tres puntos rápidos cuando piensa */}
+        <span className="orb-orbit" style={{ width: size + 24, height: size + 24, inset: "auto" }} aria-hidden><i /><i /><i /></span>
+        <button type="button" onClick={onClick} aria-label={label}
+          className={`orb-core ${coreState}`}
+          style={{ width: size, height: size, transform: `scale(${scale})` }}>
+          <span className="orb-shade" aria-hidden />
+          <span className="orb-shine" aria-hidden />
+          <span className="orb-glint" aria-hidden />
+          <span className="orb-reflect" aria-hidden />
+          <span className="relative flex flex-col items-center justify-center gap-1 px-4">
+            <span className="text-5xl" aria-hidden>🎙️</span>
+            <span className="font-black text-lg leading-tight drop-shadow">
+              {state === "listening" ? "Te escucho…" : state === "speaking" ? "Hablando" : state === "thinking" ? "Pensando…" : state === "alert" ? "Atención" : "Háblame"}
+            </span>
+            {state === "listening" && (
+              <span className="flex items-end gap-1 h-6" aria-hidden>
+                {[0.5, 0.9, 0.65, 1, 0.7].map((d, i) => (
+                  <span key={i} className="eq-bar" style={{ height: `${10 + level * 22 * d + 6}px`, animationDelay: `${i * 0.12}s` }} />
+                ))}
+              </span>
+            )}
+            {state === "speaking" && (
+              <span className="flex items-end gap-1 h-6" aria-hidden>
+                {[0.7, 1, 0.55, 0.9, 0.6].map((d, i) => (
+                  <span key={i} className="eq-speak" style={{ height: `${Math.round(24 * d)}px`, animationDelay: `${i * 0.14}s` }} />
+                ))}
+              </span>
+            )}
+          </span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -1031,19 +1358,28 @@ function HomeDashboard({ userName, clock, orb, interim, lastHeard, statusMsg, se
   const part = hour < 6 ? "Buenas noches" : hour < 12 ? "Buenos días" : hour < 19 ? "Buenas tardes" : "Buenas noches";
   return (
     <section aria-labelledby="dash-title">
-      <h1 id="dash-title" className="sr-only">Menú principal de TE ESCUCHO</h1>
-      <div className="glass-dark rounded-[28px] px-5 pt-5 pb-4 text-center card-in">
-        <p className="text-[#BCE9E4] font-extrabold">{part}{userName ? `, ${userName.split(" ")[0]}` : ""} · {clock}</p>
-        <p className="text-white/85 text-sm font-semibold mt-0.5">Estás en: {currentRoom} · Modo {settings.mode} · Solo voz</p>
-        <div className="flex justify-center -my-2">
-          <Orb state={orb} level={0} onClick={onOrb} size={176} />
+      <h1 id="dash-title" className="sr-only">Menú principal de TE ESCUCHO, con tu asistente {ASSISTANT}</h1>
+      <div className="glass-dark border-glow rounded-[28px] px-5 pt-5 pb-4 text-center card-in">
+        {/* Luz ambiental y destello que cruza el panel */}
+        <span className="flare" aria-hidden><span className="ambient l1" /><span className="ambient l2" /></span>
+        <p className="text-[#BCE9E4] font-extrabold"><span className="type-in">{part}{userName ? `, ${userName.split(" ")[0]}` : ""} · {clock}</span></p>
+        <p className="sr-only">Estás en: {currentRoom} · Modo {settings.mode} · Solo voz</p>
+        {/* Escenario de Sam: la cámara se acerca cuando escucha y se aleja cuando piensa */}
+        <div className={`sam-stage st-${orb} -my-1`}>
+          <div className="sam-cam relative w-full flex justify-center">
+            <Orb state={orb} level={0} onClick={onOrb} size={176} />
+            <span className="float-chip f1" aria-hidden><span className="dot" />📍 {currentRoom}</span>
+            <span className="float-chip f2" aria-hidden>Modo {settings.mode}</span>
+            <span className="float-chip f3 state" aria-hidden><span className="dot" />{{ idle: "Lista", listening: "Escuchando", thinking: "Pensando", speaking: "Hablando", alert: "Atención" }[orb]}</span>
+            <span className="float-chip f4" aria-hidden>🎙️ Solo voz</span>
+          </div>
         </div>
         <p className="text-white font-black text-xl -mt-3">
-          {orb === "listening" ? (interim || "Te escucho… habla ahora") : orb === "speaking" ? "Te estoy hablando…" : orb === "thinking" ? "Pensando…" : "Habla después del tono"}
+          {orb === "listening" ? (interim || "Te escucho… habla ahora") : orb === "speaking" ? `${ASSISTANT} está hablando…` : orb === "thinking" ? <>Un momento, estoy pensando<Dots /></> : `Habla después del tono · o di «${ASSISTANT}»`}
         </p>
         <p className="text-[#DCCCF5] font-semibold text-sm mt-1">Di un número, «menú», «opciones», «repite» o «detente»</p>
         {lastHeard && orb !== "listening" && <p className="text-[#BCE9E4] text-sm mt-1 font-semibold">Escuché: “{lastHeard}”</p>}
-        {statusMsg && orb === "speaking" && <p className="text-white/80 text-sm mt-2 line-clamp-3">{statusMsg}</p>}
+        {statusMsg && orb === "speaking" && <p key={statusMsg} className="sam-bubble bubble-in text-white/90 text-sm mt-3 line-clamp-3">{statusMsg}</p>}
         {!recognitionOk && <p className="text-[#FFD9C2] text-sm font-bold mt-1">Este navegador no puede escuchar. Usa Google Chrome o la app de Android.</p>}
         {!speechOk && <p className="text-[#FFD9C2] text-sm font-bold mt-1">La voz hablada no está disponible en este navegador.</p>}
       </div>
@@ -1052,10 +1388,10 @@ function HomeDashboard({ userName, clock, orb, interim, lastHeard, statusMsg, se
       <div className="grid grid-cols-2 gap-3">
         {MENU.map((m, i) => (
           <button key={m.view} type="button" onClick={() => onGo(m.view)} aria-label={`${m.n}. ${m.name}: ${m.desc}`}
-            className={`glass tap rounded-[22px] p-4 text-left card-in ${m.view === "home-space" ? "col-span-2" : ""}`} style={{ animationDelay: `${i * 0.05}s` }}>
+            className={`glass tap tilt rounded-[22px] p-4 text-left card-in ${m.view === "home-space" ? "col-span-2" : ""}`} style={{ animationDelay: `${i * 0.05}s` }}>
             <span className="flex items-center gap-2">
-              <span className="w-9 h-9 rounded-full bg-[#49336D] text-white font-black grid place-items-center shrink-0" aria-hidden>{m.n}</span>
-              <span className="text-2xl" aria-hidden>{MODULE_ICONS[m.view]}</span>
+              <span className="num-badge w-9 h-9 rounded-full bg-[#49336D] text-white font-black grid place-items-center shrink-0" aria-hidden>{m.n}</span>
+              <span className="ico text-2xl" aria-hidden>{MODULE_ICONS[m.view]}</span>
             </span>
             <span className="block font-black text-[#49336D] mt-1 leading-tight">{m.name}</span>
             <span className="block text-sm font-semibold text-[#7655A6] leading-snug">{capFirst(m.desc)}</span>
@@ -1086,20 +1422,20 @@ function ChatView({ chats, interim, orb, onListen, onStop, onSend, onSuggest, on
   const submit = (e: React.FormEvent) => { e.preventDefault(); const t = draft.trim(); if (!t) return; setDraft(""); onSend(t); };
   return (
     <section aria-labelledby="chat-title" className="flex flex-col">
-      <h1 id="chat-title" className="text-white font-black text-2xl px-1">Conversar con TE ESCUCHO</h1>
+      <h1 id="chat-title" className="text-white font-black text-2xl px-1">Conversar con {ASSISTANT}</h1>
       <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Habla con naturalidad después del tono. Di «menú» para volver, «repite» o «detente» cuando lo necesites.</p>
 
-      <div className="glass rounded-[26px] p-4 flex flex-col gap-3 min-h-[300px] max-h-[52vh] overflow-y-auto nice-scroll" role="log" aria-label="Conversación con TE ESCUCHO">
+      <div className="glass rounded-[26px] p-4 flex flex-col gap-3 min-h-[300px] max-h-[52vh] overflow-y-auto nice-scroll" role="log" aria-label={`Conversación con ${ASSISTANT}`}>
         {chats.length === 0 && (
           <div className="text-center py-8">
             <Logo size={72} />
-            <p className="font-extrabold text-[#49336D] mt-2">Hola, soy TE ESCUCHO.</p>
+            <p className="font-extrabold text-[#49336D] mt-2">Hola, soy {ASSISTANT}.</p>
             <p className="text-[#7655A6] font-semibold">Háblame después del tono,<br />o escribe tu mensaje abajo.</p>
           </div>
         )}
         {chats.map((m, i) => (
           <div key={i} className={`max-w-[88%] rounded-[20px] px-4 py-3 ${m.role === "user" ? "self-end bg-[#49336D] text-white rounded-br-md" : "self-start bg-[#EDE4F8] text-[#35313D] rounded-bl-md border border-[#DCCCF5]"}`}>
-            <p className="text-[11px] font-black opacity-70 mb-0.5">{m.role === "user" ? "TÚ" : "TE ESCUCHO"} · {m.time}</p>
+            <p className="text-[11px] font-black opacity-70 mb-0.5">{m.role === "user" ? "TÚ" : ASSISTANT.toUpperCase()} · {m.time}</p>
             <p className="leading-snug">{m.text}</p>
           </div>
         ))}
@@ -1121,11 +1457,11 @@ function ChatView({ chats, interim, orb, onListen, onStop, onSend, onSuggest, on
       <div className="flex items-center gap-2 mt-3">
         <button type="button" onClick={orb === "listening" || orb === "speaking" ? onStop : onListen}
           className={`tap rounded-full w-[64px] h-[64px] shrink-0 grid place-items-center text-2xl text-white shadow-xl ${orb === "listening" ? "bg-[#55BDB2] animate-pulse" : orb === "speaking" ? "bg-[#7655A6]" : "bg-[#49336D]"}`}
-          aria-label={orb === "listening" ? "Detener la escucha" : orb === "speaking" ? "Interrumpir al asistente" : "Hablar con TE ESCUCHO"}>
+          aria-label={orb === "listening" ? "Detener la escucha" : orb === "speaking" ? "Interrumpir al asistente" : `Hablar con ${ASSISTANT}`}>
           {orb === "listening" || orb === "speaking" ? "⏹" : "🎙️"}
         </button>
         <form onSubmit={submit} className="flex-1 flex gap-2">
-          <label htmlFor="chat-input" className="sr-only">Escribe tu mensaje para TE ESCUCHO</label>
+          <label htmlFor="chat-input" className="sr-only">Escribe tu mensaje para {ASSISTANT}</label>
           <input id="chat-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Escribe o habla…" className="field flex-1 !rounded-full" />
           <button type="submit" className="btn-primary tap px-5 !rounded-full" aria-label="Enviar mensaje escrito">Enviar</button>
         </form>
@@ -1151,7 +1487,7 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
   const [paragraphs, setParagraphs] = useState<string[]>([]); const [pIdx, setPIdx] = useState(-1);
   const [paused, setPaused] = useState(false);
   const camRef = useRef<CamCtrl | null>(null);
-  const NO_TEXT = "Todavía no hay texto. Di cámara y luego foto para leer un documento, o di ejemplo para escuchar uno de prueba.";
+  const NO_TEXT = "Todavía no hay texto. Apunta al documento y di foto, o di ejemplo para escuchar uno de prueba.";
   const AFTER = "Di repite para oírlo otra vez, párrafos para ir por partes, foto para leer otro documento, o menú.";
 
   const readAll = () => { if (!text.trim()) { say(NO_TEXT); return; } setPaused(false); setPIdx(-1); say(`${dot(text)} Fin del texto. ${AFTER}`); };
@@ -1188,7 +1524,7 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
       const out = (result.data.text || "").trim();
       setBusy(false);
       if (out.length < 12) {
-        say("No pude leer bien el documento. La imagen puede estar oscura, movida o muy lejos. Acércate un poco, busca más luz y di foto otra vez.", { alert: true });
+        say("No pude leer bien el documento. No te preocupes, podemos intentarlo nuevamente: la imagen puede estar oscura, movida o muy lejos. Acércate un poco, busca más luz y di foto otra vez.", { alert: true });
       } else {
         setText(out);
         void apiPost({ action: "addHistory", kind: "texto leído", title: `Documento leído (${new Date().toLocaleString("es-ES")})`, content: out });
@@ -1205,7 +1541,7 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
 
   useVoiceCommands(kit.register, async (_raw, t) => {
     if (/\b(ejemplo|de prueba)\b/.test(t)) { setText(sample); say(`Texto de ejemplo. Dice: ${sample} ${AFTER}`); return true; }
-    if (/\bconsejo/.test(t)) { say(`${tips} ¿Lo intentamos? Di cámara.`); return true; }
+    if (/\bconsejo/.test(t)) { say(`${tips} ¿Lo intentamos? Cuando estés listo, di foto.`); return true; }
     if (/\bparrafo/.test(t) && !/\b(siguiente|anterior)\b/.test(t)) { readParagraphs(); return true; }
     if (/\b(siguiente|proximo|continua|sigue)\b/.test(t) && pIdx >= 0) { nextParagraph(); return true; }
     if (/\b(anterior|atras)\b/.test(t) && pIdx >= 0) { prevParagraph(); return true; }
@@ -1217,18 +1553,15 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
   return (
     <section aria-labelledby="read-title">
       <h1 id="read-title" className="text-white font-black text-2xl px-1">Leer textos</h1>
-      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Di «cámara», coloca el documento a unos 30 cm con buena luz y di «foto». Después: «leer», «párrafos», «siguiente», «guardar».</p>
+      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Coloca el documento a unos 30 cm con buena luz y di «foto». Después: «leer», «párrafos», «siguiente», «guardar».</p>
 
-      <CameraBox activeLabel="leer un documento" ctrlRef={camRef} onCapture={(u) => void runOcr(u)} />
+      <CameraBox activeLabel="leer un documento" ctrlRef={camRef} autoStart onCapture={(u) => void runOcr(u)} analyzing={busy} analyzingLabel="Leyendo el documento" />
 
-      {photo && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={photo} alt="Fotografía capturada del documento" className="w-full rounded-[22px] mt-3 border-4 border-white/50 aspect-[16/9] object-cover" />
-      )}
+      {photo && <ScanPhoto key={photo.length} src={photo} alt="Fotografía capturada del documento" scanning={busy} label={`Leyendo ${progress}%`} />}
       {busy && (
-        <div className="glass rounded-[22px] p-4 mt-3" role="status">
-          <p className="font-black text-[#49336D]">Reconociendo texto… {progress}%</p>
-          <div className="h-4 rounded-full bg-[#EDE4F8] mt-2 overflow-hidden"><div className="h-full bg-gradient-to-r from-[#55BDB2] to-[#7655A6] transition-all" style={{ width: `${Math.max(4, progress)}%` }} /></div>
+        <div className="glass rounded-[22px] p-4 mt-3 status-pop" role="status">
+          <p className="font-black text-[#49336D]">Reconociendo texto… {progress}%<Dots /></p>
+          <div className="h-4 rounded-full bg-[#EDE4F8] mt-2 overflow-hidden"><div className="bar-shimmer h-full bg-gradient-to-r from-[#55BDB2] to-[#7655A6] transition-all duration-500" style={{ width: `${Math.max(4, progress)}%` }} /></div>
         </div>
       )}
 
@@ -1240,7 +1573,7 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
       <div className="glass rounded-[26px] p-4 mt-3">
         <label htmlFor="ocr-text" className="font-black text-[#49336D] block mb-1">Texto reconocido (puedes editarlo)</label>
         <textarea id="ocr-text" value={text} onChange={(e) => setText(e.target.value)} rows={7} className="field nice-scroll" placeholder="Aquí aparecerá el texto del documento." aria-describedby="ocr-help" />
-        <p id="ocr-help" className="text-sm font-semibold text-[#7655A6] mt-1">{text ? `${text.length} caracteres · ${text.split(/\s+/).filter(Boolean).length} palabras` : "Todavía no hay texto. Di «cámara» y luego «foto», o «ejemplo»."}</p>
+        <p id="ocr-help" className="text-sm font-semibold text-[#7655A6] mt-1">{text ? `${text.length} caracteres · ${text.split(/\s+/).filter(Boolean).length} palabras` : "Todavía no hay texto. Di «foto» o «ejemplo»."}</p>
 
         <div className="grid grid-cols-2 gap-2 mt-3">
           <button type="button" onClick={readAll} disabled={!text.trim()} className="btn-primary tap py-3 disabled:opacity-50" aria-label="Leer todo el texto en voz alta">▶ Leer todo</button>
@@ -1258,64 +1591,224 @@ function ReadView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost
   );
 }
 
-/* ============ Reconocer objetos ============ */
+/* ============ Reconocer objetos (IA en el teléfono) ============ */
 const OBJECT_CANDIDATES = ["una silla", "una mesa", "una puerta", "una ventana", "un sofá", "una cama", "un electrodoméstico", "una prenda de ropa", "una persona", "un animal", "comida o un alimento", "un objeto en el suelo"];
+type LiveMode = { kind: "live" } | { kind: "find"; target: FindTarget; since: number; lastSide?: string } | null;
 
-function ObjectsView({ say, stopAll, kit, apiPost }: ViewBase & { apiPost: ApiPost }) {
+function ObjectsView({ settings, say, stopAll, kit, apiPost }: ViewBase & { apiPost: ApiPost }) {
   const [photo, setPhoto] = useState(""); const [desc, setDesc] = useState("");
   const [busy, setBusy] = useState(false); const [confirmObj, setConfirmObj] = useState("");
+  const [modelState, setModelState] = useState<"loading" | "ready" | "error">(visionReady() ? "ready" : "loading");
+  const [live, setLiveState] = useState<LiveMode>(null);
+  const liveRef = useRef<LiveMode>(null);
+  const setLive = (m: LiveMode) => { liveRef.current = m; setLiveState(m); };
+  const [liveSeen, setLiveSeen] = useState<Det[]>([]);
   const camRef = useRef<CamCtrl | null>(null);
+  const busyRef = useRef(false);
+  /* Solo para dibujar: lo que el reconocimiento encontró de verdad (nunca se simula) */
+  const [dets, setDets] = useState<Det[]>([]);
+  const [found, setFound] = useState(false);
+  const [findHit, setFindHit] = useState<Det | null>(null);
+  const lastHitRef = useRef(0);
+  const celebrate = () => { setFound(true); fx("te-sam-reaccion"); window.setTimeout(() => setFound(false), 1200); };
+
+  // Descarga los modelos en cuanto se entra (la primera vez necesita internet)
+  useEffect(() => {
+    let alive = true;
+    void preloadVision().then((ok) => { if (alive) setModelState(ok ? "ready" : "error"); });
+    return () => { alive = false; liveRef.current = null; };
+  }, []);
 
   const analyze = async (dataUrl: string) => {
-    setPhoto(dataUrl); setBusy(true); setDesc(""); setConfirmObj("");
-    say("Foto tomada. Analizando.", { listen: false });
-    const a = await analyzeImage(dataUrl);
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setPhoto(dataUrl); setBusy(true); setDesc(""); setConfirmObj(""); setDets([]);
+    say("Foto tomada. Un momento, estoy observando.", { listen: false });
+    let text = "";
+    let seenSomething = false;
+    try {
+      // 1) IA visual del servidor, si está configurada (la más completa)
+      const ai = await serverDescribe(dataUrl);
+      if (ai) text = ai;
+      else {
+        // 2) Reconocimiento en el teléfono
+        const img = new Image();
+        await new Promise<void>((ok, fail) => { img.onload = () => ok(); img.onerror = () => fail(new Error("img")); img.src = dataUrl; });
+        const r = await detectObjects(img, { withScene: true });
+        setModelState("ready");
+        text = describeVision(r);
+        setDets(r.objects);
+        seenSomething = r.objects.length > 0;
+        if (!r.objects.length && !r.scene) {
+          const a = await analyzeImage(dataUrl);
+          text += ` Predominan tonos de ${a.palette.slice(0, 2).map((p) => p.name).join(" y ")}. No te preocupes, podemos intentarlo nuevamente: acércate un poco más al objeto, o si sabes qué es, dímelo, por ejemplo: es una silla.`;
+        }
+      }
+    } catch {
+      setModelState("error");
+      const a = await analyzeImage(dataUrl);
+      text = `Todavía no he podido cargar el reconocimiento de objetos; la primera vez necesito internet para descargarlo. Por ahora solo distingo colores: ${a.palette.slice(0, 3).map((p) => `${p.name}, ${p.pct} por ciento`).join("; ")}. ${a.brightness}`;
+    }
+    busyRef.current = false;
     setBusy(false);
-    const text = `Delante de ti la cámara capta sobre todo tonos de ${a.palette.slice(0, 3).map((p) => `${p.name}, ${p.pct} por ciento`).join("; ")}. ${a.zones} ${a.brightness} Solo con los colores no puedo afirmar con certeza qué objeto es. Si sabes o sospechas qué es, dímelo, por ejemplo: es una silla. O di foto para analizar otra cosa.`;
     setDesc(text);
-    void apiPost({ action: "addHistory", kind: "objeto reconocido", title: "Análisis de objeto con cámara", content: text });
-    say(text);
+    if (seenSomething) celebrate();
+    void apiPost({ action: "addHistory", kind: "objeto reconocido", title: "Lo que había delante", content: text });
+    say(`${seenSomething ? "¡Muy bien! " : ""}${text} Di qué hay para otra foto, en vivo, o busca, y un objeto.`);
   };
+
+  /* ---- Modo en vivo y búsqueda: analiza el vídeo sin hacer fotos ---- */
+  const settingsRef = useRef(settings); settingsRef.current = settings;
+  const loop = async () => {
+    const lastSpoken = new Map<string, number>();
+    let lastTalk = 0;
+    while (liveRef.current) {
+      const v = camRef.current?.video();
+      if (!v || !v.videoWidth) { await wait(300); continue; }
+      const mode = liveRef.current;
+      const now = Date.now();
+      if (kit.isHearing()) { await wait(400); continue; } // no interrumpir mientras la persona habla
+      try {
+        if (mode.kind === "find") {
+          const hit = await locate(v, mode.target);
+          if (!liveRef.current) break;
+          if (hit && hit !== "scene") { setFindHit(hit); lastHitRef.current = Date.now(); }
+          else if (Date.now() - lastHitRef.current > 1500) setFindHit(null);
+          if (hit) {
+            playSound("success", settingsRef.current); buzzKind.success(settingsRef.current);
+            const msg = hit === "scene"
+              ? `Creo que ${mode.target.spoken} está en la imagen, más o menos delante de ti. Acerca el teléfono despacio.`
+              : `${capFirst(mode.target.spoken)} ${hit.side === "delante" ? "delante de ti" : `a tu ${hit.side}`}, ${hit.dist}.${hit.side !== "delante" ? ` Gira un poco hacia la ${hit.side}.` : hit.dist !== "muy cerca" ? " Avanza la mano despacio." : " Está justo delante, al alcance de la mano."}`;
+            if (hit !== "scene" && hit.side === mode.lastSide && now - lastTalk < 7000) { await wait(400); continue; }
+            liveRef.current = { ...mode, lastSide: hit === "scene" ? "scene" : hit.side };
+            lastTalk = now;
+            celebrate();
+            if (hit !== "scene" && hit.side === "delante" && hit.dist === "muy cerca") {
+              setLive(null);
+              say(`${msg} ¡Lo encontraste! Di busca para buscar otra cosa.`);
+              break;
+            }
+            say(msg, { quietListen: true });
+            await wait(2600);
+          } else if (now - mode.since > 45000) {
+            setLive(null);
+            say(`No he encontrado ${mode.target.spoken} en cuarenta y cinco segundos. Puede que esté fuera de la vista o que no lo reconozca bien. Di busca para intentarlo otra vez.`);
+            break;
+          } else if (now - lastTalk > 9000) {
+            lastTalk = now;
+            say(`Sigo buscando ${mode.target.spoken}. Gira despacio.`, { quietListen: true });
+            await wait(1500);
+          }
+        } else {
+          const r = await detectObjects(v, { minScore: 0.55 });
+          if (!liveRef.current) break;
+          setLiveSeen(r.objects.slice(0, 6));
+          // solo avisa de lo nuevo (o de lo que vuelve tras 12 s) y como mucho cada 2,5 s
+          const fresh = r.objects.filter((o) => now - (lastSpoken.get(o.label + o.side) ?? 0) > 12000).slice(0, 2);
+          if (fresh.length && now - lastTalk > 2500) {
+            fresh.forEach((o) => lastSpoken.set(o.label + o.side, now));
+            lastTalk = now;
+            const near = fresh.some((o) => o.side === "delante" && o.dist === "muy cerca");
+            if (near) buzzKind.obstacle(settingsRef.current);
+            say(fresh.map((o) => `${capFirst(o.name)}${o.side === "delante" ? " delante" : ` a la ${o.side}`}${o.dist === "muy cerca" ? ", muy cerca" : ""}`).join(". "), { quietListen: true });
+            await wait(1800);
+          }
+        }
+      } catch { await wait(800); }
+      await wait(350);
+    }
+  };
+  const startLive = async (m: NonNullable<LiveMode>) => {
+    setLive(null); await wait(50);
+    if (!(await camRef.current?.start())) { say(CAM_ERROR, { alert: true }); return; }
+    if (!visionReady()) say("Preparando el reconocimiento, un momento.", { listen: false });
+    if (!(await preloadVision())) { setModelState("error"); say("No pude cargar el reconocimiento de objetos. La primera vez necesito internet. Revisa la conexión y vuelve a intentarlo.", { alert: true }); return; }
+    setModelState("ready");
+    setLive(m);
+    say(m.kind === "live"
+      ? "Modo en vivo. Mueve el teléfono despacio y te iré diciendo lo que aparece. Di para, cuando quieras terminar."
+      : `Buscando ${m.target.spoken}. Gira despacio con el teléfono a la altura del pecho. Te aviso cuando lo vea. Di para, para terminar.`, { quietListen: true });
+    void loop();
+  };
+  const stopLive = () => { if (liveRef.current) { setLive(null); setLiveSeen([]); setFindHit(null); } };
 
   const pick = (obj: string) => {
     setConfirmObj(obj);
-    const base = desc ? desc.split("Solo con los colores")[0] : "";
-    const extra = `Anotado: podría ser ${obj}. ${base}Lo guardé en tu historial. Di foto para analizar otra cosa, o menú para volver.`;
-    setDesc(extra);
-    void apiPost({ action: "addHistory", kind: "objeto reconocido", title: `Objeto identificado por ti: ${obj}`, content: extra });
+    const extra = `Anotado: es ${obj}. Lo guardé en tu historial. Di qué hay para mirar otra cosa, o menú para volver.`;
+    setDesc((d) => `${d} ${extra}`);
+    void apiPost({ action: "addHistory", kind: "objeto reconocido", title: `Objeto identificado por ti: ${obj}`, content: `${desc} ${extra}` });
     say(extra);
   };
 
+  // Orden que llegó desde otra pantalla («qué tengo delante», «busca mi móvil»)
+  useEffect(() => {
+    const cmd = pendingViewCmd; pendingViewCmd = null;
+    if (!cmd) return;
+    const t = norm(cmd);
+    setTimeout(() => {
+      if (t.startsWith("busca")) { const tg = findTarget(t); if (tg) void startLive({ kind: "find", target: tg, since: Date.now() }); }
+      else void camRef.current?.snap().then((u) => (u ? analyze(u) : say(CAM_ERROR, { alert: true })));
+    }, 400);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useVoiceCommands(kit.register, async (raw, t) => {
-    if (desc) {
+    if (/^(para|parar|basta|termina|terminar|salir del modo|deja de buscar|ya esta|stop)\b/.test(t) && liveRef.current) { stopLive(); say("Listo, he parado. Di qué hay, en vivo, o busca, y un objeto."); return true; }
+    const findM = t.match(/\b(?:busca|buscar|buscame|encuentra|encuentrame|donde esta|donde estan|ayudame a encontrar)\b\s*(.*)$/);
+    if (findM) {
+      const tg = findTarget(findM[1] || "");
+      if (!findM[1]) { say("¿Qué quieres que busque? Por ejemplo: busca mi móvil, busca una silla o busca la botella."); return true; }
+      if (!tg) { say(`Todavía no sé reconocer ${findM[1]}. Puedo buscar, por ejemplo: móvil, taza, botella, silla, mesa, mando, llaves, gafas, libro, mochila, persona o puerta. ¿Qué busco?`); return true; }
+      void startLive({ kind: "find", target: tg, since: Date.now() }); return true;
+    }
+    if (/\b(en vivo|en directo|continuo|modo continuo|explora|explorar|avisame|ve diciendome|dime lo que ves)\b/.test(t)) { void startLive({ kind: "live" }); return true; }
+    if (desc && !liveRef.current) {
       const cand = OBJECT_CANDIDATES.find((c) => t.includes(norm(c).replace(/^(un|una) /, "").split(" ")[0]));
       const m = t.match(/^(?:es|creo que es|parece|seria|podria ser)\s+(?:un |una |el |la )?(.+)$/);
       if (m) { pick(cand ?? m[1]); return true; }
     }
-    if (/\b(describe|descripcion|que ves|que es)\b/.test(t) && desc) { say(desc); return true; }
-    return cameraVoice(t, camRef.current, say, "Apunta hacia lo que quieres conocer, mantén el teléfono firme y di foto.");
-  });
+    if (/\b(repite la descripcion|describe otra vez|que habia)\b/.test(t) && desc) { say(desc); return true; }
+    if (/\b(que hay|que ves|que tengo|que es esto|describe|describeme|mira|foto|fotografia|captura|analiza|otra)\b/.test(t)) {
+      stopLive();
+      const u = await camRef.current?.snap();
+      if (!u) { say(CAM_ERROR, { alert: true }); return true; }
+      void analyze(u); return true;
+    }
+    return cameraVoice(t, camRef.current, say, "Apunta hacia lo que quieres conocer y di qué hay.", false, (u) => void analyze(u));
+  }, undefined, stopLive, () => Boolean(liveRef.current));
 
+  const findLabel = live?.kind === "find" ? live.target.spoken : "";
   return (
     <section aria-labelledby="obj-title">
       <h1 id="obj-title" className="text-white font-black text-2xl px-1">Reconocer objetos</h1>
-      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Di «cámara», apunta y di «foto». Describiré colores, zonas y luz con honestidad. Luego puedes decirme «es una silla».</p>
-      <CameraBox activeLabel="reconocer objetos" ctrlRef={camRef} onCapture={(u) => void analyze(u)} />
-      {busy && <p className="glass rounded-2xl p-4 mt-3 font-black text-[#49336D]" role="status">Analizando… mantén firme el teléfono.</p>}
+      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Apunta y di «qué hay». También «en vivo» o «busca mi móvil». Sam te dice qué objetos ve, dónde están y si están cerca.</p>
+      <CameraBox activeLabel="reconocer objetos" ctrlRef={camRef} autoStart onCapture={(u) => void analyze(u)}
+        analyzing={busy} analyzingLabel="Observando" found={found}
+        dets={live?.kind === "live" ? liveSeen : live?.kind === "find" && findHit ? [findHit] : undefined} />
+      <p key={modelState} className="glass rounded-2xl px-4 py-2 mt-3 font-bold text-[#49336D] text-sm status-pop" role="status">
+        {modelState === "ready" ? "✅ Reconocimiento de objetos listo (funciona en el teléfono)." : modelState === "loading" ? <>⏳ Descargando el reconocimiento de objetos… (solo la primera vez)<Dots /></> : "⚠️ No se pudo descargar el reconocimiento. Revisa internet."}
+      </p>
+      {live && (
+        <div className="glass border-glow rounded-[24px] p-4 mt-3 status-pop" role="status">
+          <p className="font-black text-[#49336D]"><span className="radar" aria-hidden />{live.kind === "live" ? "En vivo: te aviso de lo que aparece" : `🔎 Buscando: ${findLabel}`}</p>
+          {live.kind === "live" && <p className="mt-1">{liveSeen.length ? liveSeen.map((o) => `${o.name} (${o.side}, ${o.dist})`).join(" · ") : "Mueve el teléfono despacio…"}</p>}
+          <button type="button" onClick={() => { stopLive(); stopAll(); }} className="chip tap px-4 mt-2 bg-[#49336D] text-white" aria-label="Parar">⏹ Parar</button>
+        </div>
+      )}
+      {busy && <p className="glass rounded-2xl p-4 mt-3 font-black text-[#49336D] status-pop" role="status">Un momento, estoy observando… mantén firme el teléfono.<Dots /></p>}
       {photo && (
         <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={photo} alt="Fotografía capturada para reconocer objetos" className="w-full rounded-[22px] mt-3 border-4 border-white/50 aspect-[16/9] object-cover" />
-          <div className="glass rounded-[24px] p-4 mt-3">
-            <p className="font-black text-[#49336D]">Mi descripción</p>
-            <p className="mt-1 leading-snug">{desc || "Di «foto» para analizar la imagen."}</p>
+          <ScanPhoto key={photo.length} src={photo} alt="Fotografía capturada para reconocer objetos" scanning={busy} label="Observando" dets={dets} found={found} />
+          <div className={`glass rounded-[24px] p-4 mt-3 ${desc ? "border-glow" : ""}`}>
+            <p className="font-black text-[#49336D]">Lo que ve Sam</p>
+            <p key={desc ? "d" : "w"} className="mt-1 leading-snug fade-in">{desc || <>Mirando<Dots /></>}</p>
             <div className="flex flex-wrap gap-2 mt-3">
               <button type="button" onClick={() => desc && say(desc)} className="chip tap px-4 bg-[#49336D] text-white" aria-label="Repetir la descripción">🔊 Repetir</button>
               <button type="button" onClick={() => { stopAll(); }} className="chip tap px-4 bg-[#EDE4F8] text-[#49336D]" aria-label="Detener la voz">⏹ Detener</button>
             </div>
           </div>
           <div className="glass rounded-[24px] p-4 mt-3">
-            <p className="font-black text-[#49336D]">¿Qué crees que es? Dilo («es una mesa») o tócalo:</p>
+            <p className="font-black text-[#49336D]">¿No acertó? Dilo («es una mesa») o tócalo:</p>
             <div className="flex flex-wrap gap-2 mt-2">
               {OBJECT_CANDIDATES.map((c) => (
                 <button key={c} type="button" onClick={() => pick(c)} aria-pressed={confirmObj === c}
@@ -1328,7 +1821,7 @@ function ObjectsView({ say, stopAll, kit, apiPost }: ViewBase & { apiPost: ApiPo
       )}
       <div className="glass rounded-[24px] p-4 mt-3">
         <p className="font-black text-[#49336D]">⚠️ Con honestidad</p>
-        <p className="text-[15px] mt-1">Esta versión analiza color, luz y zonas de la imagen en el dispositivo. Para reconocer objetos automáticamente con IA se necesita el servicio visual del backend o un modelo en el APK. Nunca afirmaré que un camino está libre sin evidencia suficiente.</p>
+        <p className="text-[15px] mt-1">Sam reconoce unos 80 tipos de objetos comunes (personas, muebles, vajilla, aparatos, vehículos…) y clasifica la escena entre cientos de categorías. Si no está segura, lo dice. Las distancias son aproximadas: nunca afirmará que un camino está libre. Con el servidor de IA configurado, las descripciones son más completas y lee etiquetas.</p>
       </div>
     </section>
   );
@@ -1361,21 +1854,20 @@ function ColorsView({ say, stopAll, kit, apiPost }: ViewBase & { apiPost: ApiPos
   return (
     <section aria-labelledby="col-title">
       <h1 id="col-title" className="text-white font-black text-2xl px-1">Identificar colores</h1>
-      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Di «cámara», acerca la prenda con buena luz y di «foto». Te diré el color predominante y la combinación.</p>
-      <CameraBox activeLabel="identificar colores" ctrlRef={camRef} onCapture={(u) => void analyze(u)} />
-      {busy && <p className="glass rounded-2xl p-4 mt-3 font-black text-[#49336D]" role="status">Analizando colores…</p>}
+      <p className="text-[#DCCCF5] font-semibold px-1 mb-3">Acerca la prenda con buena luz y di «foto». Te diré el color predominante y la combinación.</p>
+      <CameraBox activeLabel="identificar colores" ctrlRef={camRef} autoStart onCapture={(u) => void analyze(u)} analyzing={busy} analyzingLabel="Analizando colores" />
+      {busy && <p className="glass rounded-2xl p-4 mt-3 font-black text-[#49336D] status-pop" role="status">Analizando colores…<Dots /></p>}
       {photo && (
         <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={photo} alt="Fotografía capturada para identificar colores" className="w-full rounded-[22px] mt-3 border-4 border-white/50 aspect-[16/9] object-cover" />
+          <ScanPhoto key={photo.length} src={photo} alt="Fotografía capturada para identificar colores" scanning={busy} label="Analizando colores" />
           {result && (
-            <div className="glass rounded-[24px] p-4 mt-3">
+            <div className="glass border-glow rounded-[24px] p-4 mt-3 status-pop">
               <p className="font-black text-[#49336D] text-lg">Color predominante: {result.palette[0]?.name}</p>
               <p className="mt-1">{result.zones} {result.brightness}</p>
               <div className="grid grid-cols-2 gap-2 mt-3">
-                {result.palette.map((p) => (
+                {result.palette.map((p, i) => (
                   <button key={p.name + p.hex} type="button" onClick={() => say(`Este tono es ${p.name}, con un ${p.pct} por ciento de la imagen.`)}
-                    className="tap rounded-2xl p-3 text-left border-2 border-white shadow" style={{ background: p.hex }}
+                    className="tap rounded-2xl p-3 text-left border-2 border-white shadow pop-in" style={{ background: p.hex, animationDelay: `${0.1 + i * 0.08}s` }}
                     aria-label={`Color ${p.name}, ${p.pct} por ciento. Pulsa para escucharlo`}>
                     <span className="font-black bg-white/85 rounded-lg px-2 py-0.5 inline-block">{p.name} · {p.pct}%</span>
                   </button>
@@ -1406,7 +1898,7 @@ type Wizard =
   | { kind: "room"; step: "name" | "landmarks" | "entry" | "connect" | "confirm"; name?: string; type?: string; landmarks?: string; isEntry?: boolean; connect?: string }
   | { kind: "contact"; step: "name" | "phone" | "confirm"; name?: string; phone?: string };
 
-function HomeSpaceView({ rooms, conns, currentRoom, setCurrentRoom, say, stopAll, kit, apiPost, setRooms, setConns, contacts, setContacts, callNumber }: ViewBase & {
+function HomeSpaceView({ settings, rooms, conns, currentRoom, setCurrentRoom, say, stopAll, kit, apiPost, setRooms, setConns, contacts, setContacts, callNumber }: ViewBase & {
   rooms: Room[]; conns: Conn[]; currentRoom: string; setCurrentRoom: (r: string) => void;
   apiPost: ApiPost;
   setRooms: React.Dispatch<React.SetStateAction<Room[]>>; setConns: React.Dispatch<React.SetStateAction<Conn[]>>;
@@ -1418,6 +1910,7 @@ function HomeSpaceView({ rooms, conns, currentRoom, setCurrentRoom, say, stopAll
   const [fromR, setFromR] = useState("Sala"); const [toR, setToR] = useState("Pasillo");
   const [dest, setDest] = useState("Cocina"); const [routeText, setRouteText] = useState("");
   const [explore, setExplore] = useState("");
+  const [exPhoto, setExPhoto] = useState(""); const [exBusy, setExBusy] = useState(false); const [exDets, setExDets] = useState<Det[]>([]);
   const [cName, setCName] = useState(""); const [cPhone, setCPhone] = useState(""); const [cRel, setCRel] = useState("");
   const [msg, setMsg] = useState("");
   const camRef = useRef<CamCtrl | null>(null);
@@ -1499,9 +1992,22 @@ function HomeSpaceView({ rooms, conns, currentRoom, setCurrentRoom, say, stopAll
   };
 
   const explorePhoto = async (dataUrl: string) => {
-    say("Foto tomada. Exploro el entorno.", { listen: false });
+    setExPhoto(dataUrl); setExBusy(true); setExDets([]);
+    say("Foto tomada. Un momento, estoy observando el entorno.", { listen: false });
     const a = await analyzeImage(dataUrl);
-    const t = `Estás en ${currentRoom}. En la imagen predominan tonos de ${a.palette.slice(0, 3).map((p) => p.name).join(", ")}. ${a.zones} ${a.brightness} ${a.brightness.includes("oscura") ? "Con poca luz no puedo descartar obstáculos: avanza con tu bastón." : "No puedo garantizar que no haya obstáculos: comprueba el espacio antes de avanzar."} Di foto para otra imagen.`;
+    let seen = "";
+    try {
+      const img = new Image();
+      await new Promise<void>((ok, fail) => { img.onload = () => ok(); img.onerror = () => fail(new Error("img")); img.src = dataUrl; });
+      const r = await detectObjects(img);
+      setExDets(r.objects);
+      if (r.objects.length) fx("te-sam-reaccion");
+      const ahead = r.objects.filter((o) => o.side === "delante" && (o.dist === "muy cerca" || o.dist === "cerca"));
+      seen = `${describeVision(r, { short: true })} ${ahead.length ? `Atención: tienes ${ahead.map((o) => `${o.gender === "f" ? "una" : "un"} ${o.name}`).join(" y ")} delante, ${ahead[0].dist}.` : ""}`;
+      if (ahead.length) buzzKind.obstacle(settings);
+    } catch { /* sin reconocimiento: solo colores */ }
+    const t = `Estás en ${currentRoom}. ${seen} En la imagen predominan tonos de ${a.palette.slice(0, 3).map((p) => p.name).join(", ")}. ${a.zones} ${a.brightness} ${a.brightness.includes("oscura") ? "Con poca luz no puedo descartar obstáculos: avanza con tu bastón." : "No puedo garantizar que no haya obstáculos: comprueba el espacio antes de avanzar."} Di foto para otra imagen.`;
+    setExBusy(false);
     setExplore(t); say(t);
     void apiPost({ action: "addHistory", kind: "exploración del hogar", title: `Exploración en ${currentRoom}`, content: t });
   };
@@ -1696,8 +2202,9 @@ function HomeSpaceView({ rooms, conns, currentRoom, setCurrentRoom, say, stopAll
       <div className="glass rounded-[26px] p-4 mt-3">
         <h2 className="font-black text-[#49336D] text-lg">Explorar con la cámara</h2>
         <p className="text-[15px] font-semibold text-[#7655A6]">Di «cámara» y luego «foto». No se guardan imágenes, solo la descripción.</p>
-        <div className="mt-2"><CameraBox activeLabel="explorar la habitación" ctrlRef={camRef} onCapture={(u) => void explorePhoto(u)} /></div>
-        {explore && <p className="mt-3 font-semibold rounded-2xl bg-[#EDE4F8] p-3">{explore}</p>}
+        <div className="mt-2"><CameraBox activeLabel="explorar la habitación" ctrlRef={camRef} onCapture={(u) => void explorePhoto(u)} analyzing={exBusy} analyzingLabel="Explorando" /></div>
+        {exPhoto && <ScanPhoto key={exPhoto.length} src={exPhoto} alt="Fotografía de la exploración" scanning={exBusy} label="Explorando" dets={exDets} />}
+        {explore && <p key={explore.length} className="mt-3 font-semibold rounded-2xl bg-[#EDE4F8] p-3 fade-in">{explore}</p>}
       </div>
 
       <form onSubmit={(e) => void addRoom(e)} className="glass rounded-[26px] p-4 mt-3 space-y-3" aria-label="Registrar una habitación">
@@ -2043,7 +2550,7 @@ function MessagesView({ settings, say, kit, interim, apiPost, contacts }: ViewBa
       });
       return;
     }
-    const r = await shareText(text, "Mensaje de TE ESCUCHO");
+    const r = await shareText(text, "Mensaje enviado con TE ESCUCHO");
     if (r === "ok") { done("Se abrió el menú para compartir."); say("Abrí el menú para compartir. Elige WhatsApp, SMS o correo para enviarlo."); }
     else if (r === "gesture") kit.needTap("Para abrir el menú de compartir necesito un toque.", () => { void navigator.share?.({ title: "Mensaje", text }).then(() => done("Compartido."), () => {}); });
     else if (r === "cancel") say("No se envió. Tu mensaje sigue aquí. Di enviar para intentarlo de nuevo.");
@@ -2290,7 +2797,7 @@ function SettingsView({ settings, updateSettings, say, stopAll, kit, onBack, onA
     return () => { window.speechSynthesis.onvoiceschanged = null; };
   }, []);
 
-  const testVoice = () => say("Hola, soy TE ESCUCHO. Así suena mi voz con tus ajustes actuales. ¿Quieres cambiar algo más?");
+  const testVoice = () => say(`Hola, soy ${ASSISTANT}. Así suena mi voz con tus ajustes actuales. ¿Quieres cambiar algo más?`);
   useVoiceCommands(kit.register, async (_raw, t) => {
     if (/\b(prueba|probar)\b/.test(t)) { testVoice(); return true; }
     if (/\bcontacto/.test(t)) { say("Los contactos de emergencia se añaden en Mi casa. Di menú, luego cuatro, y después agregar contacto de emergencia."); return true; }
@@ -2378,7 +2885,7 @@ function SettingsView({ settings, updateSettings, say, stopAll, kit, onBack, onA
           <div className="flex flex-wrap gap-2 mt-2">
             {toggle("voiceOnly", "Escuchar después de cada respuesta")}
           </div>
-          <p className="text-sm font-semibold text-[#7655A6] mt-1">Activado: tras cada respuesta suena un tono y te escucho, sin tocar nada. Si no hablas durante un rato quedo en reposo; un toque en la pantalla me despierta. Di «duérmete» para pausar.</p>
+          <p className="text-sm font-semibold text-[#7655A6] mt-1">Activado: tras cada respuesta suena un tono y te escucho, sin tocar nada. Si no hablas durante un rato me quedo en espera: di «Sam» y vuelvo. Di «duérmete» para pausar o «apaga el micrófono» para apagarlo del todo.</p>
         </div>
 
         <div>
