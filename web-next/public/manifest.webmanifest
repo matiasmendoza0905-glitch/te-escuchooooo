@@ -1,0 +1,12 @@
+{
+  "name": "TE ESCUCHO",
+  "short_name": "TE ESCUCHO",
+  "description": "Tu mundo, sin límites. Asistente por voz para personas ciegas y con discapacidad visual.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#49336D",
+  "theme_color": "#49336D",
+  "icons": [
+    { "src": "/images/bienvenida.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any" }
+  ]
+}

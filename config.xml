@@ -1,0 +1,69 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  TE ESCUCHO — Configuración Apache Cordova (Android)
+
+  Estructura: index.html, css/, js/, images/ y este config.xml están juntos en la
+  raíz (ya no hay carpeta www/). Así lo esperan los compiladores en línea que reciben
+  un .zip con config.xml + index.html (VoltBuilder, formato PhoneGap Build, etc.).
+
+  Si usas la línea de comandos de Cordova (cordova build android), esa herramienta sí
+  exige una carpeta www/: crea un proyecto con "cordova create", copia dentro de su
+  www/ los archivos index.html, manifest.webmanifest, css/, js/ e images/, y usa este config.xml.
+
+  La voz funciona sin tocar la pantalla gracias a los plugins nativos de abajo:
+  cordova-plugin-tts (la app habla) y cordova-plugin-speech-recognition (la app escucha).
+-->
+<widget id="com.teescucho.app" version="1.1.0"
+        xmlns="http://www.apache.org/ns/widgets"
+        xmlns:cdv="http://cordova.apache.org/ns/1.0"
+        xmlns:android="http://schemas.android.com/apk/res/android">
+  <name>TE ESCUCHO</name>
+  <description>Tu mundo, sin límites. Asistente por voz para personas ciegas y con discapacidad visual que se usa solo hablando: lectura de textos, objetos y colores, mapa del hogar y orientación en la calle.</description>
+  <author email="hola@teescucho.app" href="https://teescucho.app">TE ESCUCHO</author>
+  <content src="index.html" />
+
+  <access origin="*" />
+  <allow-navigation href="*" />
+  <!-- Llamar, SMS y mapas se abren en las apps del teléfono -->
+  <allow-intent href="tel:*" />
+  <allow-intent href="sms:*" />
+  <allow-intent href="geo:*" />
+  <allow-intent href="https://*/*" />
+  <allow-intent href="http://*/*" />
+
+  <!-- Plugins: voz nativa, escucha nativa y utilidades -->
+  <plugin name="cordova-plugin-tts" />
+  <plugin name="cordova-plugin-speech-recognition" />
+  <plugin name="cordova-plugin-geolocation" />
+  <plugin name="cordova-plugin-vibration" />
+  <plugin name="cordova-plugin-inappbrowser" />
+  <plugin name="cordova-plugin-x-socialsharing" />
+
+  <platform name="android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Android 11+: sin esto el teléfono no deja ver su reconocedor de voz ni su motor de voz -->
+    <config-file target="AndroidManifest.xml" parent="/manifest">
+      <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+      </queries>
+    </config-file>
+    <!-- Iconos: sustituir por el logotipo oficial en res/ -->
+    <icon src="res/icon.png" />
+  </platform>
+
+  <!-- Permite que la voz suene al abrir la app, sin esperar un toque -->
+  <preference name="MediaPlaybackRequiresUserAction" value="false" />
+  <preference name="AllowInlineMediaPlayback" value="true" />
+  <preference name="DisallowOverscroll" value="true" />
+  <preference name="android-minSdkVersion" value="24" />
+  <preference name="android-targetSdkVersion" value="34" />
+  <preference name="KeyboardDisplayRequiresUserAction" value="false" />
+</widget>
